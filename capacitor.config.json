@@ -1,0 +1,9 @@
+{
+  "appId": "uk.codix.webstack.courier",
+  "appName": "WebStack Courier",
+  "webDir": "dist",
+  "server": {
+    "url": "https://shipping-system.codix.uk/courier-app/",
+    "androidScheme": "https"
+  }
+}

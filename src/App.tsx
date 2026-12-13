@@ -1,0 +1,1303 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  clearAuthSession,
+  COURIER_POLL_SECONDS,
+  getAuthToken,
+  getStoredCourier,
+  saveAuthSession,
+  setUnauthorizedHandler,
+  STORAGE_KEYS,
+  webstackApi,
+} from './config/api.js';
+import {
+  ActiveTab,
+  BranchTarget,
+  CourierProfile,
+  CustodyParcel,
+  CustodySummary,
+  GeoPoint,
+  Language,
+  MerchantReturnBatch,
+  ShipmentTask,
+  ThemeMode,
+  TransferHandoff,
+} from './types/courier';
+import {
+  DEFAULT_CAIRO_COORDS,
+  DEMO_COURIER,
+} from './data/previewData';
+import {
+  extractAuthPayload,
+  normalizeCustodyResponse,
+  normalizeShipment,
+  normalizeTasksResponse,
+} from './utils/apiAdapters';
+import { t } from './i18n/translations';
+import { AppHeader } from './components/AppHeader';
+import { BottomNav } from './components/BottomNav';
+import { ToastBanner, ToastMessage } from './components/ToastBanner';
+import {
+  OutcomeBottomSheet,
+  OutcomeSubmissionPayload,
+} from './components/OutcomeBottomSheet';
+import { LoginScreen } from './screens/LoginScreen';
+import { TasksScreen } from './screens/TasksScreen';
+import { ShipmentDetailsScreen } from './screens/ShipmentDetailsScreen';
+import {
+  PickupBatchScreen,
+  PickupConfirmActionPayload,
+} from './screens/PickupBatchScreen';
+import { CustodyScreen } from './screens/CustodyScreen';
+import { SmartMapScreen } from './screens/SmartMapScreen';
+import { ProfileScreen } from './screens/ProfileScreen';
+import { startSilentLocationService } from './services/backgroundLocation';
+
+function playFeedbackChime() {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(660, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.12);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.2);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.22);
+  } catch {
+    // Ignore audio context autoplay restrictions
+  }
+}
+
+export default function App() {
+  const [lang, setLang] = useState<Language>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.LANG) === 'en' ? 'en' : 'ar';
+    } catch {
+      return 'ar';
+    }
+  });
+
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.THEME) === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
+
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => Boolean(getAuthToken()));
+  const [courier, setCourier] = useState<CourierProfile>(() => getStoredCourier() || DEMO_COURIER);
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>('tasks');
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true
+  );
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.SOUND_ENABLED);
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+
+  const [tasks, setTasks] = useState<ShipmentTask[]>([]);
+  const [merchantReturnBatches, setMerchantReturnBatches] = useState<MerchantReturnBatch[]>([]);
+  const [transferHandoffs, setTransferHandoffs] = useState<TransferHandoff[]>([]);
+  const [branchTarget, setBranchTarget] = useState<BranchTarget | null>(null);
+  const [shouldReturnToBranch, setShouldReturnToBranch] = useState(false);
+  const [nearBranchSuggestion, setNearBranchSuggestion] = useState(false);
+  const [apiCurrencySymbol, setApiCurrencySymbol] = useState<string>('');
+  const [confirmingHandoffId, setConfirmingHandoffId] = useState<string | null>(null);
+  const [custody, setCustody] = useState<CustodySummary>({
+    totalCodCash: 0,
+    merchantPayoutCustodyTotal: 0,
+    merchantPayoutBatches: [],
+    shiftLabelAr: 'الوردية الحالية',
+    shiftLabelEn: 'Current Shift',
+    successfulOrders: 0,
+    electronicPaidAmount: 0,
+    shippingFeesAmount: 0,
+    deadlineTimeAr: '07:00 م',
+    deadlineTimeEn: '07:00 PM',
+    masterBarcode: 'MASTER-EOD',
+    shiftNumber: '--',
+    lastUpdatedAr: 'جاري التحديث...',
+    lastUpdatedEn: 'Syncing...',
+    pendingParcels: [],
+  });
+  const [tasksLoading, setTasksLoading] = useState(false);
+  const [custodyLoading, setCustodyLoading] = useState(false);
+
+  const [selectedShipment, setSelectedShipment] = useState<ShipmentTask | null>(null);
+  const [detailsLoading, setDetailsLoading] = useState(false);
+  const [outcomeTarget, setOutcomeTarget] = useState<ShipmentTask | null>(null);
+  const [outcomeSubmitting, setOutcomeSubmitting] = useState(false);
+  const [confirmingPickupId, setConfirmingPickupId] = useState<string | null>(null);
+  const [deliveringMerchantBatchId, setDeliveringMerchantBatchId] = useState<string | null>(null);
+  const [focusedMapTaskId, setFocusedMapTaskId] = useState<string | null>(null);
+  const [receivedTransfersCustody, setReceivedTransfersCustody] = useState<CustodyParcel[]>([]);
+
+  const [courierLocation, setCourierLocation] = useState<GeoPoint>(DEFAULT_CAIRO_COORDS);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  const toastTimerRef = useRef<number | null>(null);
+  const knownTaskIdsRef = useRef<Set<string>>(new Set());
+  const tasksBaselineReadyRef = useRef<boolean>(false);
+  const tasksInFlightRef = useRef<boolean>(false);
+  const custodyInFlightRef = useRef<boolean>(false);
+  const pendingTasksRefreshRef = useRef<boolean>(false);
+  const pendingCustodyRefreshRef = useRef<boolean>(false);
+  const confirmedReceivedTransferIdsRef = useRef<Set<string>>(new Set());
+  const seenServerTransferTrackingsRef = useRef<Set<string>>(new Set());
+  const lastSyncAtRef = useRef<number>(0);
+  const lastManualRefreshAtRef = useRef<number>(0);
+  const cooldownTimerRef = useRef<number | null>(null);
+  const [refreshCooldown, setRefreshCooldown] = useState<boolean>(false);
+  const soundEnabledRef = useRef<boolean>(soundEnabled);
+  soundEnabledRef.current = soundEnabled;
+
+  const notify = useCallback(
+    (text: string, variant: 'success' | 'info' | 'error' = 'success') => {
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      setToast({ id: Date.now(), text, variant });
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+      }, 3400);
+    },
+    []
+  );
+
+  // Sync HTML dir/lang & dark class
+  useEffect(() => {
+    const html = document.documentElement;
+    html.lang = lang;
+    html.dir = lang === 'ar' ? 'rtl' : 'ltr';
+    try {
+      localStorage.setItem(STORAGE_KEYS.LANG, lang);
+    } catch {
+      // ignore
+    }
+  }, [lang]);
+
+  useEffect(() => {
+    const html = document.documentElement;
+    html.classList.toggle('dark', theme === 'dark');
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', theme === 'dark' ? '#0F172A' : '#F8FAFC');
+    }
+    try {
+      localStorage.setItem(STORAGE_KEYS.THEME, theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
+
+  // Register global 401 handler -> clears token and returns to Login
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setIsAuthenticated(false);
+      setSelectedShipment(null);
+      setOutcomeTarget(null);
+      notify(t(lang, 'sessionExpired'), 'error');
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [lang, notify]);
+
+  // Track network connectivity for normal online/offline badge
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  // Fetch tasks from GET /courier/tasks.php (supports silent Smart Auto-Sync)
+  const loadTasks = useCallback(
+    async (options?: { silent?: boolean; queueIfBusy?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      if (tasksInFlightRef.current) {
+        if (options?.queueIfBusy) {
+          pendingTasksRefreshRef.current = true;
+        }
+        return;
+      }
+      tasksInFlightRef.current = true;
+      if (!silent) setTasksLoading(true);
+      try {
+        const raw = await webstackApi.getTasks();
+        const parsed = normalizeTasksResponse(raw);
+        const visibleHandoffs = parsed.transferHandoffs.filter(
+          (h) => !confirmedReceivedTransferIdsRef.current.has(h.id)
+        );
+        const rawHandoffIds = new Set(parsed.transferHandoffs.map((h) => h.id));
+        confirmedReceivedTransferIdsRef.current.forEach((id) => {
+          if (!rawHandoffIds.has(id)) {
+            confirmedReceivedTransferIdsRef.current.delete(id);
+          }
+        });
+
+        // Detect newly assigned tasks after initial baseline load
+        const incomingActive = parsed.tasks.filter(
+          (item) =>
+            item.category !== 'returns' &&
+            (item.category === 'pickup' || (item.status !== 'delivered' && item.statusId !== 8))
+        );
+        const allIncomingIds = [
+          ...incomingActive.map((i) => i.id),
+          ...parsed.merchantReturnBatches.map((b) => b.id),
+          ...visibleHandoffs.map((h) => h.id),
+        ];
+
+        if (tasksBaselineReadyRef.current) {
+          let newCount = 0;
+          allIncomingIds.forEach((taskId) => {
+            if (!knownTaskIdsRef.current.has(taskId)) {
+              newCount += 1;
+            }
+          });
+          if (newCount > 0) {
+            try {
+              if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+                navigator.vibrate([120, 60, 120]);
+              }
+            } catch {
+              // Ignore vibration restrictions
+            }
+            if (soundEnabledRef.current) {
+              playFeedbackChime();
+            }
+            notify(
+              newCount === 1
+                ? t(lang, 'newTaskArrived')
+                : t(lang, 'newTasksArrived', { count: newCount }),
+              'info'
+            );
+          }
+        } else {
+          tasksBaselineReadyRef.current = true;
+        }
+
+        knownTaskIdsRef.current = new Set([
+          ...parsed.tasks.map((item) => item.id),
+          ...parsed.merchantReturnBatches.map((b) => b.id),
+          ...visibleHandoffs.map((h) => h.id),
+        ]);
+        setTasks(parsed.tasks);
+        setMerchantReturnBatches(parsed.merchantReturnBatches);
+        setTransferHandoffs(visibleHandoffs);
+        setBranchTarget(parsed.branchTarget);
+        setShouldReturnToBranch(parsed.shouldReturnToBranch);
+        setNearBranchSuggestion(parsed.nearBranchSuggestion);
+        if (parsed.currencySymbol) {
+          setApiCurrencySymbol(parsed.currencySymbol);
+        }
+
+        // Keep currently viewed shipment/pickup batch in sync with latest server data
+        setSelectedShipment((prev) => {
+          if (!prev) return prev;
+          const updated = parsed.tasks.find((item) => item.id === prev.id);
+          return updated ? { ...prev, ...updated } : prev;
+        });
+
+        if (parsed.cashCustody !== undefined) {
+          setCustody((prev) => ({ ...prev, totalCodCash: parsed.cashCustody as number }));
+        }
+
+        if (
+          parsed.completedToday !== undefined ||
+          parsed.totalToday !== undefined ||
+          parsed.branchName ||
+          parsed.currencySymbol
+        ) {
+          setCourier((prev) => {
+            const nextCourier: CourierProfile = {
+              ...prev,
+              completedToday: parsed.completedToday ?? prev.completedToday,
+              totalToday: parsed.totalToday ?? prev.totalToday,
+              branch: parsed.branchName || prev.branch,
+              currencySymbol: parsed.currencySymbol || prev.currencySymbol,
+            };
+            if (
+              (parsed.branchName && parsed.branchName !== prev.branch) ||
+              (parsed.currencySymbol && parsed.currencySymbol !== prev.currencySymbol)
+            ) {
+              saveAuthSession(getAuthToken(), nextCourier, false);
+            }
+            return nextCourier;
+          });
+        }
+      } catch (err) {
+        if (!silent && (err as { status?: number })?.status !== 401) {
+          notify(
+            lang === 'ar'
+              ? 'تعذر تحديث قائمة المهام من الخادم'
+              : 'Could not refresh tasks from server',
+            'error'
+          );
+        }
+      } finally {
+        tasksInFlightRef.current = false;
+        if (!silent) setTasksLoading(false);
+        if (pendingTasksRefreshRef.current) {
+          pendingTasksRefreshRef.current = false;
+          void loadTasks({ silent: true });
+        }
+      }
+    },
+    [lang, notify]
+  );
+
+  // Fetch custody from GET /courier/custody.php (supports silent Smart Auto-Sync)
+  const loadCustody = useCallback(
+    async (options?: { silent?: boolean; queueIfBusy?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      if (custodyInFlightRef.current) {
+        if (options?.queueIfBusy) {
+          pendingCustodyRefreshRef.current = true;
+        }
+        return;
+      }
+      custodyInFlightRef.current = true;
+      if (!silent) setCustodyLoading(true);
+      try {
+        const raw = await webstackApi.getCustody();
+        const normalizedCustody = normalizeCustodyResponse(raw);
+        const serverTransferTrackings = new Set(
+          normalizedCustody.pendingParcels
+            .filter((p) => p.type === 'transfer_received')
+            .map((p) => p.trackingNumber.toUpperCase())
+        );
+        serverTransferTrackings.forEach((tr) => seenServerTransferTrackingsRef.current.add(tr));
+        setReceivedTransfersCustody((prev) =>
+          prev.filter((p) => {
+            const key = p.trackingNumber.toUpperCase();
+            if (seenServerTransferTrackingsRef.current.has(key) && !serverTransferTrackings.has(key)) {
+              seenServerTransferTrackingsRef.current.delete(key);
+              return false;
+            }
+            return true;
+          })
+        );
+
+        setCustody(normalizedCustody);
+        if (normalizedCustody.currencySymbol) {
+          setApiCurrencySymbol(normalizedCustody.currencySymbol);
+        }
+      } catch (err) {
+        if (!silent && (err as { status?: number })?.status !== 401) {
+          notify(
+            lang === 'ar' ? 'تعذر تحميل بيانات العهدة' : 'Could not load custody summary',
+            'error'
+          );
+        }
+      } finally {
+        custodyInFlightRef.current = false;
+        if (!silent) setCustodyLoading(false);
+        if (pendingCustodyRefreshRef.current) {
+          pendingCustodyRefreshRef.current = false;
+          void loadCustody({ silent: true });
+        }
+      }
+    },
+    [lang, notify]
+  );
+
+  // Smart Auto-Sync:
+  // - Initial load on sign in (only when document is visible; otherwise deferred until return)
+  // - Polling interval controlled by COURIER_POLL_SECONDS (default 60s; 15s on VPS)
+  // - Completely stops setInterval when document.hidden === true
+  // - Never sends a new request while an earlier tasks/custody request is in-flight
+  // - On return to app (visibilitychange / focus / online), refreshes ONCE only if COURIER_POLL_SECONDS has elapsed
+  useEffect(() => {
+    if (!isAuthenticated) {
+      tasksBaselineReadyRef.current = false;
+      knownTaskIdsRef.current = new Set();
+      lastSyncAtRef.current = 0;
+      return;
+    }
+
+    const pollIntervalMs = Math.max(5, Number(COURIER_POLL_SECONDS) || 60) * 1000;
+    let pollTimer: number | null = null;
+
+    const runSync = (options?: { silent?: boolean }) => {
+      if (tasksInFlightRef.current || custodyInFlightRef.current) return;
+      lastSyncAtRef.current = Date.now();
+      loadTasks(options);
+      loadCustody(options);
+    };
+
+    const stopPolling = () => {
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
+
+    const startPolling = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        stopPolling();
+        return;
+      }
+      if (pollTimer !== null) return;
+      pollTimer = window.setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) {
+          stopPolling();
+          return;
+        }
+        runSync({ silent: true });
+      }, pollIntervalMs);
+    };
+
+    const syncIfDueOnReturn = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (tasksInFlightRef.current || custodyInFlightRef.current) return;
+      const now = Date.now();
+      if (now - lastSyncAtRef.current < pollIntervalMs) return;
+      runSync({ silent: true });
+    };
+
+    if (typeof document === 'undefined' || !document.hidden) {
+      runSync();
+      startPolling();
+    }
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        stopPolling();
+      } else {
+        syncIfDueOnReturn();
+        startPolling();
+      }
+    };
+
+    const handleFocus = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        stopPolling();
+        return;
+      }
+      syncIfDueOnReturn();
+      startPolling();
+    };
+
+    const handleOnline = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      syncIfDueOnReturn();
+      startPolling();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('online', handleOnline);
+
+    return () => {
+      stopPolling();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [isAuthenticated, loadTasks, loadCustody]);
+
+  // Cleanup manual refresh cooldown timer on unmount
+  useEffect(() => {
+    return () => {
+      if (cooldownTimerRef.current !== null) {
+        window.clearTimeout(cooldownTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Manual "Refresh Now" handler with 3-second cooldown protection & in-flight guard
+  const handleManualRefresh = useCallback(
+    (source: 'tasks' | 'custody' = 'tasks') => {
+      if (tasksInFlightRef.current || custodyInFlightRef.current) return;
+      const now = Date.now();
+      if (now - lastManualRefreshAtRef.current < 3000) return;
+
+      lastManualRefreshAtRef.current = now;
+      lastSyncAtRef.current = now;
+      setRefreshCooldown(true);
+      if (cooldownTimerRef.current !== null) {
+        window.clearTimeout(cooldownTimerRef.current);
+      }
+      cooldownTimerRef.current = window.setTimeout(() => {
+        setRefreshCooldown(false);
+        cooldownTimerRef.current = null;
+      }, 3000);
+
+      if (source === 'custody') {
+        loadTasks({ silent: true });
+        loadCustody();
+      } else {
+        loadTasks();
+        loadCustody({ silent: true });
+      }
+    },
+    [loadTasks, loadCustody]
+  );
+
+  // Always-on silent Background Geolocation service (Android foreground service + 30s / 50m updates)
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const handle = startSilentLocationService((point) => {
+      setCourierLocation(point);
+    });
+    return () => {
+      handle.stop();
+    };
+  }, [isAuthenticated]);
+
+  // Login Handler -> POST /auth/login.php
+  const handleLoginSubmit = async (identifier: string, password: string) => {
+    const raw = await webstackApi.login(identifier, password);
+    const { token, courier: profile } = extractAuthPayload(raw);
+    if (!token) {
+      throw new Error(
+        lang === 'ar'
+          ? 'تعذر إتمام تسجيل الدخول، يرجى المحاولة مرة أخرى.'
+          : 'Unable to complete sign in, please try again.'
+      );
+    }
+    saveAuthSession(token, profile, false);
+    setCourier(profile);
+    setIsAuthenticated(true);
+    setActiveTab('tasks');
+    notify(
+      lang === 'ar' ? `مرحباً يا ${profile.name}` : `Welcome back, ${profile.name}`,
+      'success'
+    );
+  };
+
+  // Logout Handler -> POST /auth/logout.php
+  const handleLogout = async () => {
+    try {
+      await webstackApi.logout();
+    } catch {
+      // Proceed with local sign-out even if offline
+    }
+    clearAuthSession();
+    confirmedReceivedTransferIdsRef.current.clear();
+    seenServerTransferTrackingsRef.current.clear();
+    setReceivedTransfersCustody([]);
+    setIsAuthenticated(false);
+    setSelectedShipment(null);
+    setOutcomeTarget(null);
+    setActiveTab('tasks');
+  };
+
+  const handleToggleSound = () => {
+    setSoundEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(STORAGE_KEYS.SOUND_ENABLED, String(next));
+      } catch {
+        // ignore
+      }
+      if (next) playFeedbackChime();
+      return next;
+    });
+  };
+
+  // Open Shipment Details -> calls GET /courier/shipment_details.php
+  const handleOpenShipmentDetails = async (shipment: ShipmentTask) => {
+    setSelectedShipment(shipment);
+    setDetailsLoading(true);
+    try {
+      const raw = await webstackApi.getShipmentDetails(shipment.id, shipment.trackingNumber);
+      const data = raw?.data ?? raw?.shipment ?? raw;
+      if (data && typeof data === 'object') {
+        const fresh = normalizeShipment(data);
+        setSelectedShipment({
+          ...shipment,
+          ...fresh,
+          shippingFee:
+            fresh.shippingFee && fresh.shippingFee > 0 ? fresh.shippingFee : shipment.shippingFee,
+        });
+      }
+    } catch {
+      // Keep existing task data cleanly if detail endpoint fails
+    } finally {
+      setDetailsLoading(false);
+    }
+  };
+
+  // Submit Delivery Outcome -> calls POST /courier/update_status.php
+  const handleOutcomeSubmit = async (payload: OutcomeSubmissionPayload) => {
+    setOutcomeSubmitting(true);
+    try {
+      const payloadWithGps: OutcomeSubmissionPayload = {
+        ...payload,
+        lat: typeof payload.lat === 'number' ? payload.lat : courierLocation.lat,
+        lng: typeof payload.lng === 'number' ? payload.lng : courierLocation.lng,
+      };
+      await webstackApi.updateShipmentStatus(payloadWithGps as unknown as Record<string, unknown>);
+
+      // Optimistically update local tasks & custody state
+      setTasks((prev) =>
+        prev.map((item) => {
+          if (item.id !== payloadWithGps.shipment_id) return item;
+          return {
+            ...item,
+            status: payloadWithGps.status,
+            category:
+              payloadWithGps.status === 'full_return' || payloadWithGps.status === 'postponed'
+                ? 'returns'
+                : item.category,
+          };
+        })
+      );
+
+      if (payloadWithGps.status === 'delivered' || payloadWithGps.status === 'partial_return') {
+        const collected = payloadWithGps.collected_amount || 0;
+        const currSym = apiCurrencySymbol || courier.currencySymbol || t(lang, 'currency');
+        setCustody((prev) => {
+          const nextParcels = [...prev.pendingParcels];
+          if (payloadWithGps.status === 'partial_return') {
+            nextParcels.unshift({
+              id: `ret-${Date.now()}`,
+              trackingNumber: `${payloadWithGps.tracking_number}-R`,
+              type: 'partial_return',
+              typeLabelAr: 'تسليم جزئي -R',
+              typeLabelEn: 'Partial Delivery -R',
+              summaryAr: `${payloadWithGps.returned_pieces || 1} قطعة مرتجعة${payloadWithGps.reason ? ` (${payloadWithGps.reason})` : ''}`,
+              summaryEn: `${payloadWithGps.returned_pieces || 1} piece(s) returned`,
+              metaAr: `المحصّل: ${collected} ${currSym}`,
+              metaEn: `Collected: ${collected} ${currSym}`,
+              pieces: payloadWithGps.returned_pieces || 1,
+            });
+          }
+          return {
+            ...prev,
+            totalCodCash: prev.totalCodCash + collected,
+            successfulOrders: prev.successfulOrders + 1,
+            pendingParcels: nextParcels,
+          };
+        });
+        setCourier((prev) => ({
+          ...prev,
+          completedToday: prev.completedToday + 1,
+        }));
+      } else if (payloadWithGps.status === 'full_return' || payloadWithGps.status === 'postponed') {
+        const collectedShipping =
+          payloadWithGps.status === 'full_return' &&
+          payloadWithGps.return_shipping_payer === 'customer'
+            ? Math.max(0, payloadWithGps.collected_shipping_amount || 0)
+            : 0;
+        const currSym = apiCurrencySymbol || courier.currencySymbol || t(lang, 'currency');
+        const shippingMetaAr =
+          payloadWithGps.status === 'full_return'
+            ? payloadWithGps.return_shipping_payer === 'customer'
+              ? ` • محصّل شحن: ${collectedShipping} ${currSym}`
+              : payloadWithGps.return_shipping_payer === 'merchant'
+                ? ' • الشحن على التاجر'
+                : ' • مرتجع مجاني'
+            : '';
+        const shippingMetaEn =
+          payloadWithGps.status === 'full_return'
+            ? payloadWithGps.return_shipping_payer === 'customer'
+              ? ` • Shipping collected: ${collectedShipping} ${currSym}`
+              : payloadWithGps.return_shipping_payer === 'merchant'
+                ? ' • Shipping on merchant'
+                : ' • Free return'
+            : '';
+
+        setCustody((prev) => ({
+          ...prev,
+          totalCodCash: prev.totalCodCash + collectedShipping,
+          pendingParcels: [
+            {
+              id: `ret-${Date.now()}`,
+              trackingNumber:
+                payloadWithGps.status === 'full_return'
+                  ? `${payloadWithGps.tracking_number}-R`
+                  : payloadWithGps.tracking_number,
+              type: payloadWithGps.status === 'full_return' ? 'full_return' : 'postponed',
+              typeLabelAr:
+                payloadWithGps.status === 'full_return' ? 'مرتجع كلي - رفض استلام' : 'مؤجل بطلب العميل',
+              typeLabelEn: payloadWithGps.status === 'full_return' ? 'Full Return' : 'Postponed',
+              summaryAr: payloadWithGps.reason || 'طرد معلق للمخزن',
+              summaryEn: payloadWithGps.reason || 'Pending warehouse parcel',
+              metaAr: `رقم الشحنة #${payloadWithGps.tracking_number}${shippingMetaAr}`,
+              metaEn: `Waybill #${payloadWithGps.tracking_number}${shippingMetaEn}`,
+              pieces: payloadWithGps.returned_pieces || 1,
+            },
+            ...prev.pendingParcels,
+          ],
+        }));
+      }
+
+      if (soundEnabled) playFeedbackChime();
+      notify(t(lang, 'outcomeSavedToast'), 'success');
+      setOutcomeTarget(null);
+      setSelectedShipment(null);
+
+      lastSyncAtRef.current = Date.now();
+      loadTasks({ silent: true, queueIfBusy: true });
+      loadCustody({ silent: true, queueIfBusy: true });
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : lang === 'ar'
+            ? 'تعذر حفظ نتيجة التسليم، حاول مرة أخرى'
+            : 'Failed to save outcome, please retry';
+      notify(msg, 'error');
+    } finally {
+      setOutcomeSubmitting(false);
+    }
+  };
+
+  // Finalize Pickup Order / Batch -> POST /api/v1/courier/pickup_receive.php
+  // Supports full receive or partial receive with permanent cancellation of unreceived shipments
+  const handleConfirmPickup = async ({
+    task,
+    receivedVia,
+    waybills,
+    unreceivedWaybills,
+    cancelUnreceived,
+  }: PickupConfirmActionPayload) => {
+    setConfirmingPickupId(task.id);
+    const confirmedTrackingNumbers = waybills.map((w) => w.trackingNumber);
+    const confirmedIds = waybills.map((w) => w.id);
+    const unreceivedIds = unreceivedWaybills.map((w) => w.id);
+    const resolvedBatchId = task.batchId ?? task.id.replace(/^batch-/, '');
+
+    try {
+      await webstackApi.finalizePickup({
+        action: 'finalize_pickup',
+        cancel_unreceived: cancelUnreceived,
+        batch_id: resolvedBatchId,
+        pickup_batch_id: resolvedBatchId,
+        shipment_id: task.isPickupBatch ? undefined : task.id,
+        id: task.isPickupBatch ? resolvedBatchId : task.id,
+        tracking_number: task.trackingNumber,
+        received_shipment_ids: confirmedIds,
+        received_tracking_numbers: confirmedTrackingNumbers,
+        unreceived_shipment_ids: unreceivedIds,
+        shipment_ids: confirmedIds,
+        tracking_numbers: confirmedTrackingNumbers,
+        received_count: waybills.length,
+        cancelled_count: unreceivedWaybills.length,
+        received_via: receivedVia,
+        is_batch: task.isPickupBatch ? 1 : 0,
+      });
+
+      const applyConfirmed = (item: ShipmentTask): ShipmentTask => {
+        if (item.id !== task.id) return item;
+        // Retain ONLY received waybills (cancelled/unreceived shipments are removed)
+        const nextWaybills = (item.batchShipments || waybills)
+          .filter((w) => confirmedTrackingNumbers.includes(w.trackingNumber))
+          .map((w) => ({
+            ...w,
+            status: 'picked_up',
+            statusId: 5,
+            received: true,
+            receivedVia,
+          }));
+
+        return {
+          ...item,
+          status: 'picked_up',
+          statusId: 5,
+          receivedVia,
+          shipmentsCount: nextWaybills.length || waybills.length,
+          itemsCount: nextWaybills.length || waybills.length,
+          statusLabel:
+            lang === 'ar'
+              ? 'بيك أب في عهدتي — مطلوب تسليمها للمخزن'
+              : 'Pickup In My Custody — Handover to Warehouse',
+          batchShipments: nextWaybills,
+        };
+      };
+
+      setTasks((prev) => prev.map(applyConfirmed));
+      setSelectedShipment((prev) => (prev && prev.id === task.id ? applyConfirmed(prev) : prev));
+
+      if (soundEnabled) playFeedbackChime();
+      notify(
+        cancelUnreceived && unreceivedWaybills.length > 0
+          ? t(lang, 'partialPickupConfirmedToast', {
+              received: waybills.length,
+              cancelled: unreceivedWaybills.length,
+            })
+          : t(lang, 'pickupConfirmedToast'),
+        'success'
+      );
+      loadTasks({ silent: true });
+      loadCustody({ silent: true });
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : lang === 'ar'
+            ? 'تعذر تأكيد استلام أمر البيك أب، حاول مرة أخرى'
+            : 'Could not confirm pickup, please retry';
+      notify(msg, 'error');
+    } finally {
+      setConfirmingPickupId(null);
+    }
+  };
+
+  const handleDeliverMerchantReturnBatch = async (
+    batch: MerchantReturnBatch,
+    recipientName?: string
+  ) => {
+    setDeliveringMerchantBatchId(batch.id);
+    try {
+      await webstackApi.deliverMerchantReturnBatch({
+        action: 'deliver_return_batch',
+        batch_id: batch.batchId,
+        return_batch_id: batch.batchId,
+        id: batch.batchId,
+        batch_code: batch.batchCode,
+        merchant_id: batch.merchantId,
+        received_by: recipientName || undefined,
+        recipient_name: recipientName || undefined,
+        delivered_to_name: recipientName || undefined,
+        cash_to_merchant: batch.cashToMerchant,
+        cash_handed_over: batch.cashToMerchant,
+        shipment_ids: batch.shipments.map((s) => s.id),
+        tracking_numbers: batch.shipments.map((s) => s.trackingNumber),
+      });
+
+      setMerchantReturnBatches((prev) => prev.filter((item) => item.id !== batch.id));
+
+      if (batch.cashToMerchant > 0) {
+        setCustody((prev) => {
+          const nextBatches = prev.merchantPayoutBatches.filter(
+            (p) => p.batchId !== batch.batchId && p.batchCode !== batch.batchCode
+          );
+          const nextTotal = Math.max(
+            0,
+            prev.merchantPayoutCustodyTotal - batch.cashToMerchant
+          );
+          return {
+            ...prev,
+            merchantPayoutCustodyTotal: nextBatches.length === 0 && nextTotal <= 0 ? 0 : nextTotal,
+            merchantPayoutBatches: nextBatches,
+          };
+        });
+      }
+
+      if (soundEnabled) playFeedbackChime();
+      notify(t(lang, 'merchantReturnDeliveredToast'), 'success');
+      loadTasks({ silent: true });
+      loadCustody({ silent: true });
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : lang === 'ar'
+            ? 'تعذر تأكيد تسليم دفعة المرتجع للتاجر، حاول مرة أخرى'
+            : 'Could not confirm return batch delivery, please retry';
+      notify(msg, 'error');
+    } finally {
+      setDeliveringMerchantBatchId(null);
+    }
+  };
+
+  const handleOpenTaskOnMap = useCallback(
+    (task: ShipmentTask) => {
+      if (task.lat === null || task.lng === null) {
+        notify(
+          lang === 'ar'
+            ? 'لا تتوفر إحداثيات موقع لهذا التاجر حالياً'
+            : 'No location coordinates available for this merchant yet',
+          'info'
+        );
+        return;
+      }
+      setSelectedShipment(null);
+      setFocusedMapTaskId(task.id);
+      setActiveTab('map');
+    },
+    [lang, notify]
+  );
+
+  const handleConfirmTransferHandoff = async (handoff: TransferHandoff) => {
+    if (confirmingHandoffId) return;
+    const isReceiver = handoff.role === 'receiver';
+    if (!isReceiver && handoff.handoffStage === 'awaiting_receiver_confirm') {
+      return;
+    }
+
+    setConfirmingHandoffId(handoff.id);
+    const rawTransferId = handoff.transferId || handoff.id.replace(/^handoff-/, '');
+    const action = isReceiver ? 'confirm_receive' : 'confirm_handover';
+
+    try {
+      const response = await webstackApi.confirmTransfer({
+        transfer_id: rawTransferId,
+        action,
+        lat: courierLocation.lat,
+        lng: courierLocation.lng,
+      });
+
+      const resData = response?.data ?? response ?? {};
+      const nextStage = String(resData.handoff_stage ?? response?.handoff_stage ?? '')
+        .trim()
+        .toLowerCase();
+
+      if (isReceiver) {
+        confirmedReceivedTransferIdsRef.current.add(handoff.id);
+        setTransferHandoffs((prev) => prev.filter((item) => item.id !== handoff.id));
+        setFocusedMapTaskId((prev) => (prev === handoff.id ? null : prev));
+
+        const shipmentsCount = Math.max(
+          handoff.shipmentsCount || 0,
+          handoff.shipments?.length || 0,
+          1
+        );
+        const previewCodes = (handoff.shipments || [])
+          .slice(0, 3)
+          .map((s) => `#${s.trackingNumber}`)
+          .join('، ');
+        const receivedParcel: CustodyParcel = {
+          id: `transfer-custody-${rawTransferId}`,
+          trackingNumber: handoff.trackingNumber,
+          type: 'transfer_received',
+          typeLabelAr: 'بوليصة نقل مستلمة — للتسليم إلى الفرع',
+          typeLabelEn: 'Received Transfer — For Branch Handover',
+          summaryAr: `${shipmentsCount} شحنة مستلمة${previewCodes ? ` (${previewCodes})` : ''}`,
+          summaryEn: `${shipmentsCount} received shipment(s)${previewCodes ? ` (${previewCodes})` : ''}`,
+          metaAr: `${handoff.sourceBranchName ? `من ${handoff.sourceBranchName} • ` : ''}للتسليم إلى ${handoff.targetBranchName || 'الفرع'}`,
+          metaEn: `${handoff.sourceBranchName ? `From ${handoff.sourceBranchName} • ` : ''}Handover to ${handoff.targetBranchName || 'Branch'}`,
+          pieces: shipmentsCount,
+        };
+        setReceivedTransfersCustody((prev) => {
+          const key = handoff.trackingNumber.toUpperCase();
+          if (prev.some((p) => p.trackingNumber.toUpperCase() === key)) return prev;
+          return [receivedParcel, ...prev];
+        });
+
+        if (soundEnabled) playFeedbackChime();
+        notify(
+          t(lang, 'handoverReceivedSuccessToast', { code: handoff.trackingNumber }),
+          'success'
+        );
+      } else if (nextStage === 'completed' || resData.completed === true) {
+        setTransferHandoffs((prev) => prev.filter((item) => item.id !== handoff.id));
+        setFocusedMapTaskId((prev) => (prev === handoff.id ? null : prev));
+        if (soundEnabled) playFeedbackChime();
+        notify(t(lang, 'handoffConfirmedToast'), 'success');
+      } else {
+        setTransferHandoffs((prev) =>
+          prev.map((item) =>
+            item.id === handoff.id
+              ? {
+                  ...item,
+                  handoffStage: 'awaiting_receiver_confirm',
+                  status: 'awaiting_receiver_confirm',
+                }
+              : item
+          )
+        );
+        if (soundEnabled) playFeedbackChime();
+        notify(t(lang, 'handoverSentToast'), 'success');
+      }
+
+      lastSyncAtRef.current = Date.now();
+      loadTasks({ silent: true, queueIfBusy: true });
+      loadCustody({ silent: true, queueIfBusy: true });
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : lang === 'ar'
+            ? 'تعذر تأكيد تسليم/استلام بوليصة نقل الفروع'
+            : 'Could not confirm branch transfer handoff';
+      notify(msg, 'error');
+    } finally {
+      setConfirmingHandoffId(null);
+    }
+  };
+
+  const handleOpenTransferOnMap = useCallback(
+    (handoff: TransferHandoff) => {
+      const hasCounterpartCoords =
+        typeof handoff.counterpartLat === 'number' &&
+        typeof handoff.counterpartLng === 'number' &&
+        !Number.isNaN(handoff.counterpartLat) &&
+        !Number.isNaN(handoff.counterpartLng);
+      const hasBranchCoords =
+        typeof handoff.targetBranchLat === 'number' &&
+        typeof handoff.targetBranchLng === 'number' &&
+        !Number.isNaN(handoff.targetBranchLat) &&
+        !Number.isNaN(handoff.targetBranchLng);
+
+      if (!hasCounterpartCoords && !hasBranchCoords) {
+        notify(
+          lang === 'ar'
+            ? 'لا تتوفر إحداثيات لموقع الفرع أو المندوب المقابل حالياً'
+            : 'No coordinates available for this branch or counterpart courier yet',
+          'info'
+        );
+        return;
+      }
+      setSelectedShipment(null);
+      setFocusedMapTaskId(handoff.id);
+      setActiveTab('map');
+    },
+    [lang, notify]
+  );
+
+  const handleOpenMerchantReturnOnMap = useCallback(
+    (batch: MerchantReturnBatch) => {
+      if (batch.lat === null || batch.lng === null) {
+        notify(
+          lang === 'ar'
+            ? 'لا تتوفر إحداثيات موقع لهذا التاجر حالياً'
+            : 'No location coordinates available for this merchant yet',
+          'info'
+        );
+        return;
+      }
+      setSelectedShipment(null);
+      setFocusedMapTaskId(batch.id);
+      setActiveTab('map');
+    },
+    [lang, notify]
+  );
+
+  // Merge confirmed status_id = 5 pickup orders into Custody parcels automatically.
+  // Status 4 (awaiting pickup) is NEVER included; once warehouse receives them (status 6 / removed by server), they vanish automatically.
+  const effectiveCustody = useMemo<CustodySummary>(() => {
+    const existingTracking = new Set(
+      custody.pendingParcels.map((p) => p.trackingNumber.toUpperCase())
+    );
+    const confirmedPickups: CustodyParcel[] = [];
+
+    tasks.forEach((task) => {
+      if (task.category !== 'pickup') return;
+      const isInCourierCustody =
+        task.statusId === 5 || task.status === 'picked_up' || task.status === 'in_custody';
+      if (!isInCourierCustody) return;
+
+      const code = task.batchCode || task.trackingNumber;
+      if (existingTracking.has(code.toUpperCase())) return;
+      existingTracking.add(code.toUpperCase());
+
+      const count = Math.max(
+        task.shipmentsCount ?? 0,
+        task.batchShipments?.length ?? 0,
+        task.itemsCount ?? 1
+      );
+
+      confirmedPickups.push({
+        id: `pickup-custody-${task.id}`,
+        trackingNumber: code,
+        type: 'pickup_in_custody',
+        typeLabelAr: 'بيك أب في عهدتي — مطلوب للمخزن',
+        typeLabelEn: 'Pickup In Custody — Warehouse Due',
+        summaryAr: `${count} شحنة مستلمة من التاجر (${task.merchantName || task.customerName})`,
+        summaryEn: `${count} shipment(s) picked up from ${task.merchantName || task.customerName}`,
+        metaAr:
+          task.receivedVia === 'qr'
+            ? 'تم الاستلام عبر مسح QR • مطلوب تسليمها للمخزن'
+            : 'مطلوب تسليمها لأمين المخزن (حالة 5)',
+        metaEn:
+          task.receivedVia === 'qr'
+            ? 'Received via QR scan • Handover to warehouse'
+            : 'Pending warehouse handover (Status 5)',
+        pieces: count,
+      });
+    });
+
+    const confirmedReceivedTransfers = receivedTransfersCustody.filter((p) => {
+      const key = p.trackingNumber.toUpperCase();
+      if (existingTracking.has(key)) return false;
+      existingTracking.add(key);
+      return true;
+    });
+
+    return {
+      ...custody,
+      pendingParcels: [...confirmedReceivedTransfers, ...confirmedPickups, ...custody.pendingParcels],
+    };
+  }, [custody, tasks, receivedTransfersCustody]);
+
+  if (!isAuthenticated) {
+    return (
+      <>
+        <ToastBanner toast={toast} />
+        <LoginScreen
+          lang={lang}
+          onToggleLanguage={setLang}
+          onLoginSubmit={handleLoginSubmit}
+        />
+      </>
+    );
+  }
+
+  const activeCurrencySymbol =
+    apiCurrencySymbol || custody.currencySymbol || courier.currencySymbol || t(lang, 'currency');
+
+  const pendingTaskCount =
+    tasks.filter(
+      (item) =>
+        item.category !== 'returns' &&
+        (item.category === 'pickup' || (item.status !== 'delivered' && item.statusId !== 8))
+    ).length +
+    merchantReturnBatches.length +
+    transferHandoffs.length;
+
+  const headerTitle = selectedShipment
+    ? selectedShipment.category === 'pickup'
+      ? t(lang, 'titlePickupBatch')
+      : t(lang, 'titleDetails')
+    : activeTab === 'tasks'
+      ? t(lang, 'titleTasks')
+      : activeTab === 'map'
+        ? t(lang, 'titleMap')
+        : activeTab === 'custody'
+          ? t(lang, 'titleCustody')
+          : t(lang, 'titleProfile');
+
+  return (
+    <div className="min-h-dvh w-full bg-surface text-on-surface flex flex-col overflow-x-hidden">
+      <ToastBanner toast={toast} />
+
+      <AppHeader
+        title={headerTitle}
+        courier={courier}
+        lang={lang}
+        isOnline={isOnline}
+        showBack={Boolean(selectedShipment)}
+        onBack={() => setSelectedShipment(null)}
+        onAvatarClick={() => {
+          setSelectedShipment(null);
+          setActiveTab('profile');
+        }}
+      />
+
+      <main className="flex-1 w-full pt-15 min-w-0">
+        {selectedShipment ? (
+          selectedShipment.category === 'pickup' ? (
+            <PickupBatchScreen
+              batch={selectedShipment}
+              lang={lang}
+              loading={detailsLoading}
+              submitting={confirmingPickupId === selectedShipment.id}
+              onOpenOnMap={handleOpenTaskOnMap}
+              onConfirmPickup={handleConfirmPickup}
+            />
+          ) : (
+            <ShipmentDetailsScreen
+              shipment={selectedShipment}
+              currencySymbol={selectedShipment.currencySymbol || activeCurrencySymbol}
+              lang={lang}
+              loading={detailsLoading}
+              onOpenOutcomeSheet={() => setOutcomeTarget(selectedShipment)}
+            />
+          )
+        ) : activeTab === 'tasks' ? (
+          <TasksScreen
+            courier={courier}
+            tasks={tasks}
+            merchantReturnBatches={merchantReturnBatches}
+            transferHandoffs={transferHandoffs}
+            cashCustody={effectiveCustody.totalCodCash}
+            currencySymbol={activeCurrencySymbol}
+            courierLocation={courierLocation}
+            isOnline={isOnline}
+            loading={tasksLoading}
+            refreshCooldown={refreshCooldown}
+            deliveringMerchantBatchId={deliveringMerchantBatchId}
+            confirmingHandoffId={confirmingHandoffId}
+            lang={lang}
+            onRefresh={() => handleManualRefresh('tasks')}
+            onSelectShipment={handleOpenShipmentDetails}
+            onOpenOnMap={handleOpenTaskOnMap}
+            onOpenTransferOnMap={handleOpenTransferOnMap}
+            onConfirmTransferHandoff={handleConfirmTransferHandoff}
+            onOpenMerchantReturnOnMap={handleOpenMerchantReturnOnMap}
+            onDeliverMerchantReturnBatch={handleDeliverMerchantReturnBatch}
+          />
+        ) : activeTab === 'map' ? (
+          <SmartMapScreen
+            tasks={tasks}
+            merchantReturnBatches={merchantReturnBatches}
+            transferHandoffs={transferHandoffs}
+            branchTarget={branchTarget}
+            shouldReturnToBranch={shouldReturnToBranch}
+            nearBranchSuggestion={nearBranchSuggestion}
+            currencySymbol={activeCurrencySymbol}
+            courierLocation={courierLocation}
+            loading={tasksLoading}
+            refreshCooldown={refreshCooldown}
+            onRefresh={() => handleManualRefresh('tasks')}
+            lang={lang}
+            theme={theme}
+            focusedTaskId={focusedMapTaskId}
+            confirmingHandoffId={confirmingHandoffId}
+            onClearFocusedTask={() => setFocusedMapTaskId(null)}
+            onOpenShipmentDetails={handleOpenShipmentDetails}
+            onOpenOutcomeDirect={(shipment) => setOutcomeTarget(shipment)}
+            onConfirmTransferHandoff={handleConfirmTransferHandoff}
+            onNotify={notify}
+          />
+        ) : activeTab === 'custody' ? (
+          <CustodyScreen
+            custody={effectiveCustody}
+            currencySymbol={effectiveCustody.currencySymbol || activeCurrencySymbol}
+            lang={lang}
+            loading={custodyLoading}
+            refreshCooldown={refreshCooldown}
+            onRefresh={() => handleManualRefresh('custody')}
+          />
+        ) : (
+          <ProfileScreen
+            courier={courier}
+            currencySymbol={activeCurrencySymbol}
+            lang={lang}
+            theme={theme}
+            soundEnabled={soundEnabled}
+            onChangeLanguage={setLang}
+            onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+            onToggleSound={handleToggleSound}
+            onLogout={handleLogout}
+          />
+        )}
+      </main>
+
+      {!selectedShipment && (
+        <BottomNav
+          activeTab={activeTab}
+          lang={lang}
+          pendingCount={pendingTaskCount}
+          onChange={(tab) => {
+            setSelectedShipment(null);
+            setActiveTab(tab);
+          }}
+        />
+      )}
+
+      {/* Shared Record Delivery Outcome Bottom Sheet (accessible from Shipment Details & Smart Map Live Navigation) */}
+      <OutcomeBottomSheet
+        open={Boolean(outcomeTarget)}
+        shipment={outcomeTarget}
+        currencySymbol={outcomeTarget?.currencySymbol || activeCurrencySymbol}
+        courierLocation={courierLocation}
+        lang={lang}
+        submitting={outcomeSubmitting}
+        onClose={() => setOutcomeTarget(null)}
+        onSubmit={handleOutcomeSubmit}
+        onNotify={notify}
+      />
+    </div>
+  );
+}
