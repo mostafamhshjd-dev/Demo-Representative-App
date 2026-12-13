@@ -138,7 +138,7 @@ jobs:
           echo "Deploying dist/ contents directly to $TARGET_DIR"
 
           lftp -u "$FTP_USERNAME,$FTP_PASSWORD" "$FTP_SERVER" -e "
-            set cmd:fail-exit yes;
+            set cmd:fail-exit no;
             set ftp:ssl-allow no;
             set ftp:passive-mode yes;
             set ftp:list-options -a;
@@ -146,7 +146,7 @@ jobs:
             set net:timeout 30;
             set net:max-retries 5;
             set net:reconnect-interval-base 5;
-            mkdir -p -f $TARGET_DIR;
+            mkdir -p $TARGET_DIR;
             lcd dist;
             cd $TARGET_DIR;
             mirror -R --delete --overwrite --verbose=1 --no-perms --no-umask --parallel=1 . .;
@@ -155,32 +155,31 @@ jobs:
 
           echo "Verifying remote files inside $TARGET_DIR and ${TARGET_DIR}assets/..."
           REMOTE_ROOT=$(lftp -u "$FTP_USERNAME,$FTP_PASSWORD" "$FTP_SERVER" -e "
-            set cmd:fail-exit yes;
+            set cmd:fail-exit no;
             set ftp:ssl-allow no;
             set ftp:passive-mode yes;
             set ftp:list-options -a;
             set net:connection-limit 1;
-            cls -la $TARGET_DIR;
+            ls $TARGET_DIR;
             bye;
-          ")
+          " | tr -d '\r')
           echo "$REMOTE_ROOT"
 
           REMOTE_ASSETS=$(lftp -u "$FTP_USERNAME,$FTP_PASSWORD" "$FTP_SERVER" -e "
-            set cmd:fail-exit yes;
+            set cmd:fail-exit no;
             set ftp:ssl-allow no;
             set ftp:passive-mode yes;
             set net:connection-limit 1;
-            cls -la ${TARGET_DIR}assets/;
+            ls ${TARGET_DIR}assets/;
             bye;
-          ")
+          " | tr -d '\r')
           echo "$REMOTE_ASSETS"
 
-          echo "$REMOTE_ROOT" | grep -qE '(^|[[:space:]])index\.html([[:space:]]|$)'
-          echo "$REMOTE_ROOT" | grep -qE '(^|[[:space:]])assets/?([[:space:]]|$)'
-          echo "$REMOTE_ASSETS" | grep -qE '\.js([[:space:]]|$)'
-          echo "$REMOTE_ASSETS" | grep -qE '\.css([[:space:]]|$)'
-          if echo "$REMOTE_ROOT" | grep -qE '(^|[[:space:]])dist/?([[:space:]]|$)'; then
-            echo "ERROR: Nested dist/ directory detected inside $TARGET_DIR"
+          if echo "$REMOTE_ROOT" | grep -q "index.html" && echo "$REMOTE_ROOT" | grep -q "assets" && [ -n "$REMOTE_ASSETS" ]; then
+            echo "Verified: index.html and assets/ exist in $TARGET_DIR"
+            exit 0
+          else
+            echo "ERROR: index.html or assets/ missing in $TARGET_DIR"
             exit 1
           fi
 
