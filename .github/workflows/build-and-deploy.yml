@@ -35,6 +35,78 @@ permissions:
   contents: write
 
 jobs:
+  deploy-web:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install npm dependencies
+        run: npm install --legacy-peer-deps --no-audit --no-fund
+
+      - name: Build web bundle for Staging
+        env:
+          VITE_BASE_PATH: '/courier-app/'
+        run: npm run build
+
+      - name: Upload dist/ to /courier-app/ via LFTP
+        env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+        run: |
+          if [ -z "$FTP_SERVER" ] || [ -z "$FTP_USERNAME" ] || [ -z "$FTP_PASSWORD" ]; then
+            echo "ERROR: Missing FTP_SERVER, FTP_USERNAME, or FTP_PASSWORD GitHub secret."
+            exit 1
+          fi
+
+          sudo apt-get update && sudo apt-get install -y lftp
+
+          ROOT_LIST=$(lftp -c "
+            set cmd:fail-exit yes;
+            set ftp:ssl-allow no;
+            set net:timeout 15;
+            set net:max-retries 3;
+            set net:reconnect-interval-base 5;
+            open -u $FTP_USERNAME,$FTP_PASSWORD $FTP_SERVER;
+            cls -1 /;
+          ")
+
+          BASE_HTDOCS="/htdocs/"
+          for ENTRY in $ROOT_LIST; do
+            CLEAN=$(echo "$ENTRY" | sed 's:^/*::; s:/*$::')
+            case "$CLEAN" in
+              *fwh.is|*codix.uk)
+                BASE_HTDOCS="/${CLEAN}/htdocs/"
+                break
+                ;;
+              htdocs)
+                BASE_HTDOCS="/htdocs/"
+                break
+                ;;
+            esac
+          done
+
+          TARGET_DIR="${BASE_HTDOCS}courier-app/"
+          echo "Deploying courier-app to $TARGET_DIR"
+
+          lftp -c "
+            set cmd:fail-exit yes;
+            set ftp:ssl-allow no;
+            set net:timeout 15;
+            set net:max-retries 3;
+            set net:reconnect-interval-base 5;
+            open -u $FTP_USERNAME,$FTP_PASSWORD $FTP_SERVER;
+            mkdir -p -f $TARGET_DIR;
+            mirror -R --delete --verbose=1 --no-perms --no-umask --ignore-time --parallel=2 dist/ $TARGET_DIR;
+          "
+
   build-android:
     runs-on: ubuntu-latest
 
@@ -166,6 +238,25 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: node scripts/ensure-android-permissions.mjs
+
+      - name: Fix adaptive icon background (fallback to solid color)
+        run: |
+          RES=android/app/src/main/res
+          if ! ls $RES/mipmap-*/ic_launcher_background.* >/dev/null 2>&1; then
+            echo "No background image found, falling back to solid color"
+            mkdir -p $RES/values
+            cat > $RES/values/ic_launcher_bg_color.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_bg_color">#FFFFFF</color>
+          </resources>
+          EOF
+            for F in $RES/mipmap-anydpi-v26/ic_launcher.xml $RES/mipmap-anydpi-v26/ic_launcher_round.xml; do
+              if [ -f "$F" ]; then
+                sed -i 's#@mipmap/ic_launcher_background#@color/ic_launcher_bg_color#g' "$F"
+              fi
+            done
+          fi
 
       - name: Build Release AAB (Google Play) & APK (Direct Install)
         working-directory: android
