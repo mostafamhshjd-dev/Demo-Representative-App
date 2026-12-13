@@ -55,6 +55,23 @@ jobs:
           VITE_BASE_PATH: '/courier-app/'
         run: npm run build
 
+      - name: Verify dist/ build output & asset paths
+        id: verify_dist
+        run: |
+          test -f dist/index.html
+          test -f dist/.htaccess
+          test -d dist/assets
+          if grep -qE '(src|href)="/(assets|src)/' dist/index.html; then
+            echo "ERROR: Invalid root /assets/ or /src/ path found in dist/index.html"
+            cat dist/index.html
+            exit 1
+          fi
+          grep -qE '(src|href)="(\./|/courier-app/)assets/.*\.js"' dist/index.html
+          grep -qE '(src|href)="(\./|/courier-app/)assets/.*\.css"' dist/index.html
+          ls -la dist/
+          ls -la dist/assets/
+          cat dist/index.html
+
       - name: Upload dist/ to /courier-app/ via LFTP
         env:
           FTP_SERVER: ${{ secrets.FTP_SERVER }}
@@ -68,44 +85,112 @@ jobs:
 
           sudo apt-get update && sudo apt-get install -y lftp
 
-          ROOT_LIST=$(lftp -c "
+          ROOT_LIST=$(lftp -u "$FTP_USERNAME,$FTP_PASSWORD" "$FTP_SERVER" -e "
             set cmd:fail-exit yes;
             set ftp:ssl-allow no;
-            set net:timeout 15;
-            set net:max-retries 3;
+            set ftp:passive-mode yes;
+            set net:connection-limit 1;
+            set net:timeout 30;
+            set net:max-retries 5;
             set net:reconnect-interval-base 5;
-            open -u $FTP_USERNAME,$FTP_PASSWORD $FTP_SERVER;
             cls -1 /;
+            bye;
           ")
+
+          echo "FTP root entries:"
+          echo "$ROOT_LIST"
 
           BASE_HTDOCS="/htdocs/"
           for ENTRY in $ROOT_LIST; do
             CLEAN=$(echo "$ENTRY" | sed 's:^/*::; s:/*$::')
             case "$CLEAN" in
-              *fwh.is|*codix.uk)
+              *fwh.is|*codix.uk|*.infinityfreeapp.com|*.epizy.com|*.rf.gd|*.free.nf|*.great-site.net)
                 BASE_HTDOCS="/${CLEAN}/htdocs/"
-                break
-                ;;
-              htdocs)
-                BASE_HTDOCS="/htdocs/"
                 break
                 ;;
             esac
           done
 
-          TARGET_DIR="${BASE_HTDOCS}courier-app/"
-          echo "Deploying courier-app to $TARGET_DIR"
+          if [ "$BASE_HTDOCS" = "/htdocs/" ]; then
+            HAS_ROOT_HTDOCS=$(echo "$ROOT_LIST" | grep -E '^/?htdocs/?$' || true)
+            if [ -z "$HAS_ROOT_HTDOCS" ]; then
+              for ENTRY in $ROOT_LIST; do
+                CLEAN=$(echo "$ENTRY" | sed 's:^/*::; s:/*$::')
+                if [ -n "$CLEAN" ] && [ "$CLEAN" != "." ] && [ "$CLEAN" != ".." ]; then
+                  PROBE=$(lftp -u "$FTP_USERNAME,$FTP_PASSWORD" "$FTP_SERVER" -e "
+                    set cmd:fail-exit no;
+                    set ftp:ssl-allow no;
+                    set ftp:passive-mode yes;
+                    set net:connection-limit 1;
+                    cls -1 /${CLEAN}/htdocs/;
+                    bye;
+                  " 2>/dev/null || true)
+                  if [ -n "$PROBE" ]; then
+                    BASE_HTDOCS="/${CLEAN}/htdocs/"
+                    break
+                  fi
+                fi
+              done
+            fi
+          fi
 
-          lftp -c "
+          TARGET_DIR="${BASE_HTDOCS}courier-app/"
+          echo "Deploying dist/ contents directly to $TARGET_DIR"
+
+          lftp -u "$FTP_USERNAME,$FTP_PASSWORD" "$FTP_SERVER" -e "
             set cmd:fail-exit yes;
             set ftp:ssl-allow no;
-            set net:timeout 15;
-            set net:max-retries 3;
+            set ftp:passive-mode yes;
+            set ftp:list-options -a;
+            set net:connection-limit 1;
+            set net:timeout 30;
+            set net:max-retries 5;
             set net:reconnect-interval-base 5;
-            open -u $FTP_USERNAME,$FTP_PASSWORD $FTP_SERVER;
             mkdir -p -f $TARGET_DIR;
-            mirror -R --delete --verbose=1 --no-perms --no-umask --ignore-time --parallel=2 dist/ $TARGET_DIR;
+            lcd dist;
+            cd $TARGET_DIR;
+            mirror -R --delete --overwrite --verbose=1 --no-perms --no-umask --parallel=1 . .;
+            bye;
           "
+
+          echo "Verifying remote files inside $TARGET_DIR and ${TARGET_DIR}assets/..."
+          REMOTE_ROOT=$(lftp -u "$FTP_USERNAME,$FTP_PASSWORD" "$FTP_SERVER" -e "
+            set cmd:fail-exit yes;
+            set ftp:ssl-allow no;
+            set ftp:passive-mode yes;
+            set ftp:list-options -a;
+            set net:connection-limit 1;
+            cls -la $TARGET_DIR;
+            bye;
+          ")
+          echo "$REMOTE_ROOT"
+
+          REMOTE_ASSETS=$(lftp -u "$FTP_USERNAME,$FTP_PASSWORD" "$FTP_SERVER" -e "
+            set cmd:fail-exit yes;
+            set ftp:ssl-allow no;
+            set ftp:passive-mode yes;
+            set net:connection-limit 1;
+            cls -la ${TARGET_DIR}assets/;
+            bye;
+          ")
+          echo "$REMOTE_ASSETS"
+
+          echo "$REMOTE_ROOT" | grep -qE '(^|[[:space:]])index\.html([[:space:]]|$)'
+          echo "$REMOTE_ROOT" | grep -qE '(^|[[:space:]])assets/?([[:space:]]|$)'
+          echo "$REMOTE_ASSETS" | grep -qE '\.js([[:space:]]|$)'
+          echo "$REMOTE_ASSETS" | grep -qE '\.css([[:space:]]|$)'
+          if echo "$REMOTE_ROOT" | grep -qE '(^|[[:space:]])dist/?([[:space:]]|$)'; then
+            echo "ERROR: Nested dist/ directory detected inside $TARGET_DIR"
+            exit 1
+          fi
+
+      - name: Upload Web dist/ Bundle Artifact
+        if: always() && steps.verify_dist.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: courier-app-web-dist
+          path: dist/
+          include-hidden-files: true
 
   build-android:
     runs-on: ubuntu-latest

@@ -2,8 +2,15 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
+const rawBase = (process.env.VITE_BASE_PATH || '').trim();
+const basePath = !rawBase
+  ? './'
+  : rawBase === './' || rawBase === '.'
+    ? './'
+    : `/${rawBase.replace(/^\/+|\/+$/g, '')}/`;
+
 export default defineConfig({
-  base: './',
+  base: basePath,
   plugins: [react(), tailwindcss()],
   server: {
     port: 3000,

@@ -38,10 +38,12 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
     branding?.name ||
     t(lang, 'appShort');
 
-  const initials = courier.name
-    .split(' ')
+  const initials = String(courier?.name || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
     .slice(0, 2)
-    .map((p) => p[0])
+    .map((p) => p[0] || '')
     .join('');
 
   return (

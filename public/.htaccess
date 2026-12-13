@@ -1,23 +1,23 @@
 # WebStack Courier SPA Apache Configuration
-AddType application/vnd.android.package-archive .apk
-AddType application/manifest+json .webmanifest
+<IfModule mod_mime.c>
+  AddType application/javascript .js .mjs
+  AddType text/css .css
+  AddType application/vnd.android.package-archive .apk
+  AddType application/manifest+json .webmanifest
+</IfModule>
 
 <IfModule mod_rewrite.c>
   RewriteEngine On
   RewriteBase /courier-app/
 
+  # Pass existing files (including assets/*.js and assets/*.css) and directories directly
+  RewriteCond %{REQUEST_FILENAME} -f [OR]
+  RewriteCond %{REQUEST_FILENAME} -d
+  RewriteRule ^ - [L]
+
   # Never intercept API routes or PHP scripts
   RewriteCond %{REQUEST_URI} ^/api/ [NC,OR]
   RewriteCond %{REQUEST_URI} \.php$ [NC]
-  RewriteRule ^ - [L]
-
-  # Return 404 for missing static assets instead of falling back to index.html
-  RewriteCond %{REQUEST_FILENAME} !-f
-  RewriteRule ^(assets/.*|.*\.(js|mjs|css|map|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|eot|json|webmanifest|apk|txt|xml))$ - [R=404,L]
-
-  # Serve existing files and directories directly
-  RewriteCond %{REQUEST_FILENAME} -f [OR]
-  RewriteCond %{REQUEST_FILENAME} -d
   RewriteRule ^ - [L]
 
   # Route all remaining SPA paths to index.html

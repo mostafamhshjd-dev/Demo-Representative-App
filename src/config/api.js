@@ -31,8 +31,8 @@ let unauthorizedHandler = null;
  * Sanitize tenant slug to safe lowercase alphanumeric, hyphen, and underscore characters.
  */
 export function sanitizeTenantSlug(raw) {
-  if (typeof raw !== 'string') return '';
-  return raw
+  if (raw === null || raw === undefined) return '';
+  return String(raw)
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_-]/g, '');
@@ -92,7 +92,9 @@ export function getAuthToken() {
 export function getStoredCourier() {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.COURIER);
-    return raw ? JSON.parse(raw) : null;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -140,36 +142,46 @@ export function clearAuthSession() {
  * - If ?c=NEW_CODE differs from stored tenant, immediately clears old session & saves new slug.
  */
 export function initTenantFromUrl() {
-  const urlSlug = getUrlTenantSlug();
-  let storedSlug = '';
   try {
-    storedSlug = sanitizeTenantSlug(localStorage.getItem(STORAGE_KEYS.TENANT) || '');
-  } catch {
-    storedSlug = '';
-  }
-
-  if (urlSlug) {
-    const switched = Boolean(storedSlug && storedSlug !== urlSlug) || (!storedSlug && Boolean(getAuthToken()));
-    if (switched) {
-      clearAuthSession();
+    const urlSlug = getUrlTenantSlug();
+    let storedSlug = '';
+    try {
+      storedSlug = sanitizeTenantSlug(localStorage.getItem(STORAGE_KEYS.TENANT) || '');
+    } catch {
+      storedSlug = '';
     }
-    saveTenantSlug(urlSlug);
+
+    if (urlSlug) {
+      const switched =
+        Boolean(storedSlug && storedSlug !== urlSlug) ||
+        (!storedSlug && Boolean(getAuthToken()));
+      if (switched) {
+        clearAuthSession();
+      }
+      saveTenantSlug(urlSlug);
+      return {
+        tenantSlug: urlSlug,
+        switched,
+        fromUrl: true,
+      };
+    }
+
+    const fallbackSlug = storedSlug || DEFAULT_TENANT_SLUG;
+    if (fallbackSlug && !storedSlug) {
+      saveTenantSlug(fallbackSlug);
+    }
     return {
-      tenantSlug: urlSlug,
-      switched,
-      fromUrl: true,
+      tenantSlug: fallbackSlug,
+      switched: false,
+      fromUrl: false,
+    };
+  } catch {
+    return {
+      tenantSlug: DEFAULT_TENANT_SLUG,
+      switched: false,
+      fromUrl: false,
     };
   }
-
-  const fallbackSlug = storedSlug || DEFAULT_TENANT_SLUG;
-  if (fallbackSlug && !storedSlug) {
-    saveTenantSlug(fallbackSlug);
-  }
-  return {
-    tenantSlug: fallbackSlug,
-    switched: false,
-    fromUrl: false,
-  };
 }
 
 // Run immediately on module load so localStorage is sanitized before React state initializes
@@ -245,7 +257,9 @@ export function getStoredTenantBranding(slug) {
   if (!clean) return null;
   try {
     const raw = localStorage.getItem(`${STORAGE_KEYS.BRANDING_PREFIX}${clean}`);
-    return raw ? JSON.parse(raw) : null;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
   }

@@ -109,7 +109,10 @@ export default function App() {
   );
 
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => Boolean(getAuthToken()));
-  const [courier, setCourier] = useState<CourierProfile>(() => getStoredCourier() || DEMO_COURIER);
+  const [courier, setCourier] = useState<CourierProfile>(() => {
+    const stored = getStoredCourier();
+    return stored && typeof stored === 'object' ? { ...DEMO_COURIER, ...stored } : DEMO_COURIER;
+  });
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('tasks');
   const [isOnline, setIsOnline] = useState<boolean>(() =>
@@ -311,126 +314,148 @@ export default function App() {
 
   // Dynamically sync document.title, favicon, apple-touch-icon & verified JSON Blob manifest for White-Label PWA
   useEffect(() => {
-    const cleanSlug = sanitizeTenantSlug(tenantSlug);
-    const brandName =
-      (lang === 'ar' ? tenantBranding?.nameAr : tenantBranding?.nameEn) ||
-      tenantBranding?.name ||
-      'WebStack Courier';
-    const iconHref = tenantBranding?.logoUrl || './webstack-logo.png';
-
-    document.title = brandName;
-
-    const ogTitle = document.querySelector('meta[property="og:title"]');
-    if (ogTitle) ogTitle.setAttribute('content', brandName);
-
-    const appleTitle = document.querySelector('meta[name="apple-mobile-web-app-title"]');
-    if (appleTitle) appleTitle.setAttribute('content', brandName);
-
-    const iconLink = document.querySelector('link[rel="icon"]');
-    if (iconLink) iconLink.setAttribute('href', iconHref);
-
-    document.querySelectorAll('link[rel="apple-touch-icon"]').forEach((el) => {
-      el.setAttribute('href', iconHref);
-    });
-
-    let manifestLink = document.querySelector('link[rel="manifest"]');
-    if (!manifestLink) {
-      manifestLink = document.createElement('link');
-      manifestLink.setAttribute('rel', 'manifest');
-      document.head.appendChild(manifestLink);
-    }
-
-    if (!cleanSlug) {
-      manifestLink.setAttribute('href', './manifest.json');
-      return;
-    }
-
     let cancelled = false;
     let activeBlobUrl: string | null = null;
-    const targetManifestUrl = getTenantManifestUrl(cleanSlug);
 
-    const verifyAndApplyManifest = async () => {
-      try {
-        const res = await fetch(targetManifestUrl, {
-          credentials: 'include',
-          cache: 'no-store',
-          headers: {
-            Accept: 'application/json, application/manifest+json',
-            'X-Tenant-Slug': cleanSlug,
-          },
+    try {
+      const cleanSlug = sanitizeTenantSlug(tenantSlug);
+      const brandName =
+        (lang === 'ar' ? tenantBranding?.nameAr : tenantBranding?.nameEn) ||
+        tenantBranding?.name ||
+        'WebStack Courier';
+      const iconHref = tenantBranding?.logoUrl || './webstack-logo.png';
+
+      if (typeof document !== 'undefined') {
+        document.title = brandName;
+
+        const ogTitle = document.querySelector('meta[property="og:title"]');
+        if (ogTitle) ogTitle.setAttribute('content', brandName);
+
+        const appleTitle = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+        if (appleTitle) appleTitle.setAttribute('content', brandName);
+
+        const iconLink = document.querySelector('link[rel="icon"]');
+        if (iconLink) iconLink.setAttribute('href', iconHref);
+
+        document.querySelectorAll('link[rel="apple-touch-icon"]').forEach((el) => {
+          el.setAttribute('href', iconHref);
         });
-        if (cancelled || !res.ok) {
-          if (!cancelled) manifestLink?.setAttribute('href', './manifest.json');
+
+        let manifestLink = document.querySelector('link[rel="manifest"]');
+        if (!manifestLink && document.head) {
+          manifestLink = document.createElement('link');
+          manifestLink.setAttribute('rel', 'manifest');
+          document.head.appendChild(manifestLink);
+        }
+
+        if (!cleanSlug) {
+          manifestLink?.setAttribute('href', './manifest.json');
           return;
         }
 
-        const contentType = (res.headers.get('content-type') || '').toLowerCase();
-        const rawText = await res.text();
-        const trimmed = rawText.trim();
-        if (
-          !contentType.includes('json') ||
-          !trimmed ||
-          trimmed.startsWith('<')
-        ) {
-          if (!cancelled) manifestLink?.setAttribute('href', './manifest.json');
-          return;
-        }
+        const targetManifestUrl = getTenantManifestUrl(cleanSlug);
 
-        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          if (!cancelled) manifestLink?.setAttribute('href', './manifest.json');
-          return;
-        }
-
-        // Resolve relative start_url, scope, and icon URLs so Blob URL manifest resolves cleanly
-        const baseHref = window.location.href;
-        if (typeof parsed.start_url === 'string' && parsed.start_url.trim()) {
+        const verifyAndApplyManifest = async () => {
           try {
-            parsed.start_url = new URL(parsed.start_url, baseHref).href;
-          } catch {
-            // keep original
-          }
-        }
-        if (typeof parsed.scope === 'string' && parsed.scope.trim()) {
-          try {
-            parsed.scope = new URL(parsed.scope, baseHref).href;
-          } catch {
-            // keep original
-          }
-        }
-        if (Array.isArray(parsed.icons)) {
-          parsed.icons = parsed.icons.map((icon) => {
-            if (icon && typeof icon === 'object' && typeof (icon as { src?: unknown }).src === 'string') {
-              const iconObj = icon as { src: string };
-              try {
-                return { ...iconObj, src: new URL(iconObj.src, baseHref).href };
-              } catch {
-                return iconObj;
+            if (typeof fetch !== 'function') {
+              manifestLink?.setAttribute('href', './manifest.json');
+              return;
+            }
+            const res = await fetch(targetManifestUrl, {
+              credentials: 'include',
+              cache: 'no-store',
+              headers: {
+                Accept: 'application/json, application/manifest+json',
+                'X-Tenant-Slug': cleanSlug,
+              },
+            });
+            if (cancelled || !res.ok) {
+              if (!cancelled) manifestLink?.setAttribute('href', './manifest.json');
+              return;
+            }
+
+            const contentType = (res.headers.get('content-type') || '').toLowerCase();
+            const rawText = await res.text();
+            const trimmed = rawText.trim();
+            if (
+              !contentType.includes('json') ||
+              !trimmed ||
+              trimmed.startsWith('<')
+            ) {
+              if (!cancelled) manifestLink?.setAttribute('href', './manifest.json');
+              return;
+            }
+
+            const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+              if (!cancelled) manifestLink?.setAttribute('href', './manifest.json');
+              return;
+            }
+
+            const baseHref = typeof window !== 'undefined' ? window.location.href : '';
+            if (baseHref) {
+              if (typeof parsed.start_url === 'string' && parsed.start_url.trim()) {
+                try {
+                  parsed.start_url = new URL(parsed.start_url, baseHref).href;
+                } catch {
+                  // keep original
+                }
+              }
+              if (typeof parsed.scope === 'string' && parsed.scope.trim()) {
+                try {
+                  parsed.scope = new URL(parsed.scope, baseHref).href;
+                } catch {
+                  // keep original
+                }
+              }
+              if (Array.isArray(parsed.icons)) {
+                parsed.icons = parsed.icons.map((icon) => {
+                  if (icon && typeof icon === 'object' && typeof (icon as { src?: unknown }).src === 'string') {
+                    const iconObj = icon as { src: string };
+                    try {
+                      return { ...iconObj, src: new URL(iconObj.src, baseHref).href };
+                    } catch {
+                      return iconObj;
+                    }
+                  }
+                  return icon;
+                });
               }
             }
-            return icon;
-          });
-        }
 
-        if (cancelled) return;
-        const blob = new Blob([JSON.stringify(parsed)], {
-          type: 'application/manifest+json',
-        });
-        activeBlobUrl = URL.createObjectURL(blob);
-        manifestLink?.setAttribute('href', activeBlobUrl);
-      } catch {
-        if (!cancelled) {
-          manifestLink?.setAttribute('href', './manifest.json');
-        }
+            if (cancelled) return;
+            if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+              const blob = new Blob([JSON.stringify(parsed)], {
+                type: 'application/manifest+json',
+              });
+              activeBlobUrl = URL.createObjectURL(blob);
+              manifestLink?.setAttribute('href', activeBlobUrl);
+            }
+          } catch {
+            try {
+              if (!cancelled) {
+                manifestLink?.setAttribute('href', './manifest.json');
+              }
+            } catch {
+              // ignore
+            }
+          }
+        };
+
+        void verifyAndApplyManifest();
       }
-    };
-
-    void verifyAndApplyManifest();
+    } catch {
+      // Never let manifest/title synchronization crash React
+    }
 
     return () => {
       cancelled = true;
-      if (activeBlobUrl) {
-        URL.revokeObjectURL(activeBlobUrl);
+      try {
+        if (activeBlobUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+          URL.revokeObjectURL(activeBlobUrl);
+        }
+      } catch {
+        // ignore
       }
     };
   }, [tenantSlug, tenantBranding, lang]);
