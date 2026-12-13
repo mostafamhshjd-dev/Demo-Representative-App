@@ -9,10 +9,12 @@ import {
   PickupWaybillItem,
   ShipmentTask,
   TaskCategory,
+  TenantBranding,
   TransferHandoff,
   TransferShipmentItem,
 } from '../types/courier';
 import { DEMO_COURIER, DEMO_CUSTODY } from '../data/previewData';
+import { normalizeTenantBranding, sanitizeTenantSlug } from '../config/api.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyRecord = Record<string, any>;
@@ -110,6 +112,8 @@ export function extractCurrencySymbol(
 export function extractAuthPayload(raw: AnyRecord): {
   token: string;
   courier: CourierProfile;
+  tenantSlug?: string;
+  tenantBranding?: TenantBranding;
 } {
   const container = raw?.data ?? raw ?? {};
   const rawToken = String(
@@ -126,11 +130,45 @@ export function extractAuthPayload(raw: AnyRecord): {
   const token = rawToken.replace(/^Bearer\s+/i, '').trim();
 
   const u = container.user || container.courier || container.profile || container;
+  const tenantObj =
+    (container.tenant && typeof container.tenant === 'object' ? container.tenant : null) ||
+    (raw?.tenant && typeof raw.tenant === 'object' ? raw.tenant : null) ||
+    (container.company && typeof container.company === 'object' ? container.company : null) ||
+    (raw?.company && typeof raw.company === 'object' ? raw.company : null) ||
+    (container.branding && typeof container.branding === 'object' ? container.branding : null) ||
+    (raw?.branding && typeof raw.branding === 'object' ? raw.branding : null);
+
+  const rawTenantSlug = pickNonEmptyString(
+    tenantObj?.slug,
+    tenantObj?.tenant_slug,
+    tenantObj?.code,
+    container.tenant_slug,
+    u.tenant_slug,
+    raw?.tenant_slug
+  );
+  const tenantSlug = sanitizeTenantSlug(rawTenantSlug) || undefined;
+
   const branchName = extractBranchName(u, container, raw);
   const zoneName = pickNonEmptyString(u.zone, u.area, u.region, branchName);
   const zoneTag = pickNonEmptyString(u.zone_tag, u.sector);
 
-  const currencySymbol = extractCurrencySymbol(u, container, raw);
+  const currencySymbol = extractCurrencySymbol(u, tenantObj, container, raw);
+
+  const normalizedBranding = tenantObj
+    ? normalizeTenantBranding(tenantObj, tenantSlug || '')
+    : tenantSlug || container.company_name || container.logo_url
+      ? normalizeTenantBranding(container, tenantSlug || '')
+      : null;
+
+  const tenantBranding =
+    normalizedBranding &&
+    (normalizedBranding.slug || normalizedBranding.name || normalizedBranding.logoUrl)
+      ? {
+          ...normalizedBranding,
+          slug: normalizedBranding.slug || tenantSlug || '',
+          currencySymbol: normalizedBranding.currencySymbol || currencySymbol || undefined,
+        }
+      : undefined;
 
   const courier: CourierProfile = {
     id: String(u.id ?? u.courier_id ?? DEMO_COURIER.id),
@@ -156,7 +194,7 @@ export function extractAuthPayload(raw: AnyRecord): {
     dispatcherPhone: String(u.dispatcher_phone ?? u.branch_phone ?? DEMO_COURIER.dispatcherPhone),
   };
 
-  return { token, courier };
+  return { token, courier, tenantSlug, tenantBranding };
 }
 
 function normalizeCategory(

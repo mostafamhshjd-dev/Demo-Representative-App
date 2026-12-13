@@ -7,14 +7,17 @@
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
     <meta name="theme-color" content="#0F172A" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>تحميل تطبيق مندوب WebStack</title>
     <meta
       name="description"
-      content="الصفحة الرسمية لتحميل تطبيق مندوب WebStack للأندرويد (APK) وتشغيله على الآيفون."
+      content="الصفحة الرسمية لتحميل تطبيق مندوب التوصيل للأندرويد (APK) وتشغيله على الآيفون."
     />
-    <link rel="icon" type="image/png" href="./webstack-logo.png" />
-    <link rel="apple-touch-icon" sizes="180x180" href="./webstack-logo.png" />
-    <link rel="apple-touch-icon" href="./webstack-logo.png" />
+    <link id="favicon-link" rel="icon" type="image/png" href="./webstack-logo.png" />
+    <link id="apple-icon-180" rel="apple-touch-icon" sizes="180x180" href="./webstack-logo.png" />
+    <link id="apple-icon-default" rel="apple-touch-icon" href="./webstack-logo.png" />
+    <link id="manifest-link" rel="manifest" href="./manifest.json" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -152,11 +155,27 @@
         font-size: 0.85rem;
         color: var(--muted);
         font-weight: 600;
+        flex-wrap: wrap;
       }
 
       .version-num {
         font-family: "Outfit", "Cairo", monospace;
         color: var(--emerald);
+        font-weight: 700;
+        direction: ltr;
+      }
+
+      .tenant-pill {
+        display: none;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 10px;
+        border-radius: 9999px;
+        background: rgba(16, 185, 129, 0.14);
+        border: 1px solid rgba(16, 185, 129, 0.32);
+        color: var(--emerald);
+        font-family: "Outfit", monospace;
+        font-size: 0.78rem;
         font-weight: 700;
         direction: ltr;
       }
@@ -329,19 +348,26 @@
       <section class="hero-card">
         <div class="brand-header">
           <div class="logo-ring">
-            <img src="./webstack-logo.png" alt="شعار تطبيق مندوب WebStack" />
+            <img
+              id="company-logo"
+              src="./webstack-logo.png"
+              alt="شعار تطبيق المندوب"
+              onerror="this.onerror=null;this.src='./webstack-logo.png';"
+            />
           </div>
           <div>
-            <h1>تطبيق مندوب WebStack</h1>
+            <h1 id="company-app-title">تطبيق مندوب WebStack</h1>
             <div class="version-line">
               <span>إصدار التشغيل الرسمي</span>
               <span aria-hidden="true">·</span>
               <span class="version-num">v2.4.0</span>
+              <span id="tenant-code-pill" class="tenant-pill"></span>
             </div>
           </div>
         </div>
 
         <a
+          id="apk-download-btn"
           class="btn-apk"
           href="https://github.com/mostafamhshjd-dev/TATBE/releases/download/latest/webstack-courier.apk"
           download="webstack-courier.apk"
@@ -413,7 +439,7 @@
           </div>
         </div>
 
-        <a class="btn-ios" href="https://shipping-system.codix.uk/courier-app/">
+        <a id="ios-open-btn" class="btn-ios" href="./">
           <svg
             width="18"
             height="18"
@@ -450,7 +476,106 @@
         </ol>
       </section>
 
-      <footer>WebStack Courier · بوابة التوزيع والتوصيل الميداني</footer>
+      <footer id="download-footer">WebStack Courier · بوابة التوزيع والتوصيل الميداني</footer>
     </main>
+
+    <script>
+      (function () {
+        var params = new URLSearchParams(window.location.search || '');
+        var rawSlug = params.get('c') || '';
+        var slug = rawSlug.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+
+        if (!slug) {
+          return;
+        }
+
+        var encodedSlug = encodeURIComponent(slug);
+        var iosBtn = document.getElementById('ios-open-btn');
+        if (iosBtn) {
+          iosBtn.setAttribute('href', './?c=' + encodedSlug);
+        }
+
+        var manifestEl = document.getElementById('manifest-link');
+        if (manifestEl) {
+          manifestEl.setAttribute('href', '/api/v1/tenant/manifest.php?c=' + encodedSlug + '&app=courier');
+        }
+
+        var pillEl = document.getElementById('tenant-code-pill');
+        if (pillEl) {
+          pillEl.textContent = '#' + slug;
+          pillEl.style.display = 'inline-flex';
+        }
+
+        fetch('/api/v1/tenant/branding.php?c=' + encodedSlug + '&_t=' + Date.now(), {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: {
+            Accept: 'application/json',
+            'X-Tenant-Slug': slug,
+          },
+        })
+          .then(function (res) {
+            return res.text();
+          })
+          .then(function (text) {
+            if (text && text.indexOf('<script') !== -1 && (text.indexOf('__test') !== -1 || text.indexOf('aes.js') !== -1)) {
+              if (sessionStorage.getItem('ws_if_challenge_reloaded') !== '1') {
+                sessionStorage.setItem('ws_if_challenge_reloaded', '1');
+                window.location.reload();
+              }
+              return null;
+            }
+            try {
+              return JSON.parse(text);
+            } catch (e) {
+              return null;
+            }
+          })
+          .then(function (payload) {
+            if (!payload || typeof payload !== 'object') return;
+            sessionStorage.removeItem('ws_if_challenge_reloaded');
+            var b = payload.data || payload.tenant || payload.branding || payload.company || payload;
+            if (!b || typeof b !== 'object') return;
+
+            var name = String(b.app_name || b.courier_app_name || b.name || b.company_name || b.tenant_name || '').trim();
+            var logoUrl = String(b.logo_url || b.logo || b.icon_url || b.app_icon || '').trim();
+            var apkUrl = String(b.apk_url || b.android_apk_url || b.download_url || b.courier_apk_url || '').trim();
+
+            if (name) {
+              var titleEl = document.getElementById('company-app-title');
+              if (titleEl) titleEl.textContent = name;
+              document.title = 'تحميل ' + name;
+              var footerEl = document.getElementById('download-footer');
+              if (footerEl) footerEl.textContent = name + ' · بوابة التوزيع والتوصيل الميداني';
+            }
+
+            if (logoUrl) {
+              var logoImg = document.getElementById('company-logo');
+              if (logoImg) {
+                logoImg.onerror = function () {
+                  logoImg.onerror = null;
+                  logoImg.src = './webstack-logo.png';
+                };
+                logoImg.src = logoUrl;
+              }
+              ['favicon-link', 'apple-icon-180', 'apple-icon-default'].forEach(function (id) {
+                var el = document.getElementById(id);
+                if (el) el.setAttribute('href', logoUrl);
+              });
+            }
+
+            if (apkUrl) {
+              var apkBtn = document.getElementById('apk-download-btn');
+              if (apkBtn) {
+                apkBtn.setAttribute('href', apkUrl);
+                apkBtn.setAttribute('download', slug + '-courier.apk');
+              }
+            }
+          })
+          .catch(function () {
+            // Keep default branding gracefully
+          });
+      })();
+    </script>
   </body>
 </html>

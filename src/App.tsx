@@ -1,10 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BOOT_TENANT_STATE,
   clearAuthSession,
   COURIER_POLL_SECONDS,
+  fetchTenantBranding,
   getAuthToken,
   getStoredCourier,
+  getStoredTenantBranding,
+  getTenantManifestUrl,
+  initTenantFromUrl,
+  sanitizeTenantSlug,
   saveAuthSession,
+  saveTenantBranding,
+  saveTenantSlug,
   setUnauthorizedHandler,
   STORAGE_KEYS,
   webstackApi,
@@ -19,6 +27,7 @@ import {
   Language,
   MerchantReturnBatch,
   ShipmentTask,
+  TenantBranding,
   ThemeMode,
   TransferHandoff,
 } from './types/courier';
@@ -91,6 +100,15 @@ export default function App() {
       return 'dark';
     }
   });
+
+  const [tenantSlug, setTenantSlug] = useState<string>(() => BOOT_TENANT_STATE.tenantSlug);
+  const [tenantFromUrl, setTenantFromUrl] = useState<boolean>(() => BOOT_TENANT_STATE.fromUrl);
+  const [tenantBranding, setTenantBranding] = useState<TenantBranding | null>(() =>
+    BOOT_TENANT_STATE.tenantSlug
+      ? getStoredTenantBranding(BOOT_TENANT_STATE.tenantSlug)
+      : null
+  );
+  const [brandingLoading, setBrandingLoading] = useState<boolean>(false);
 
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => Boolean(getAuthToken()));
   const [courier, setCourier] = useState<CourierProfile>(() => getStoredCourier() || DEMO_COURIER);
@@ -202,6 +220,134 @@ export default function App() {
       // ignore
     }
   }, [theme]);
+
+  const resetInMemoryTenantSession = useCallback(() => {
+    tasksBaselineReadyRef.current = false;
+    knownTaskIdsRef.current = new Set();
+    confirmedReceivedTransferIdsRef.current.clear();
+    seenServerTransferTrackingsRef.current.clear();
+    setTasks([]);
+    setMerchantReturnBatches([]);
+    setTransferHandoffs([]);
+    setBranchTarget(null);
+    setShouldReturnToBranch(false);
+    setNearBranchSuggestion(false);
+    setApiCurrencySymbol('');
+    setReceivedTransfersCustody([]);
+    setSelectedShipment(null);
+    setOutcomeTarget(null);
+    setFocusedMapTaskId(null);
+    setCourier(DEMO_COURIER);
+    setCustody({
+      totalCodCash: 0,
+      merchantPayoutCustodyTotal: 0,
+      merchantPayoutBatches: [],
+      shiftLabelAr: 'الوردية الحالية',
+      shiftLabelEn: 'Current Shift',
+      successfulOrders: 0,
+      electronicPaidAmount: 0,
+      shippingFeesAmount: 0,
+      deadlineTimeAr: '07:00 م',
+      deadlineTimeEn: '07:00 PM',
+      masterBarcode: 'MASTER-EOD',
+      shiftNumber: '--',
+      lastUpdatedAr: 'جاري التحديث...',
+      lastUpdatedEn: 'Syncing...',
+      pendingParcels: [],
+    });
+  }, []);
+
+  const lookupTenantBranding = useCallback(async (rawSlug: string) => {
+    const clean = sanitizeTenantSlug(rawSlug);
+    if (!clean) {
+      setTenantBranding(null);
+      return;
+    }
+
+    const cached = getStoredTenantBranding(clean);
+    if (cached) {
+      setTenantBranding(cached);
+    }
+
+    setBrandingLoading(true);
+    try {
+      const fresh = await fetchTenantBranding(clean);
+      if (fresh) {
+        setTenantBranding(fresh);
+        if (fresh.currencySymbol) {
+          setApiCurrencySymbol((prev) => prev || fresh.currencySymbol || '');
+        }
+      }
+    } catch {
+      // Keep cached branding or fallback gracefully to default logo/name
+    } finally {
+      setBrandingLoading(false);
+    }
+  }, []);
+
+  // Watch URL changes (popstate) for ?c=NEW_CODE tenant switching
+  useEffect(() => {
+    const handlePopState = () => {
+      const state = initTenantFromUrl();
+      setTenantSlug(state.tenantSlug);
+      setTenantFromUrl(state.fromUrl);
+      if (state.switched) {
+        resetInMemoryTenantSession();
+        setIsAuthenticated(false);
+      }
+      if (state.tenantSlug) {
+        setTenantBranding(getStoredTenantBranding(state.tenantSlug));
+        void lookupTenantBranding(state.tenantSlug);
+      } else {
+        setTenantBranding(null);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [lookupTenantBranding, resetInMemoryTenantSession]);
+
+  // Fetch tenant branding on boot when tenantSlug is present
+  useEffect(() => {
+    if (!tenantSlug) {
+      setTenantBranding(null);
+      return;
+    }
+    void lookupTenantBranding(tenantSlug);
+  }, [tenantSlug, lookupTenantBranding]);
+
+  // Dynamically sync document.title, favicon, apple-touch-icon & manifest.php for White-Label PWA
+  useEffect(() => {
+    const cleanSlug = sanitizeTenantSlug(tenantSlug);
+    const brandName =
+      (lang === 'ar' ? tenantBranding?.nameAr : tenantBranding?.nameEn) ||
+      tenantBranding?.name ||
+      'WebStack Courier';
+    const iconHref = tenantBranding?.logoUrl || './webstack-logo.png';
+    const manifestHref = getTenantManifestUrl(cleanSlug);
+
+    document.title = brandName;
+
+    const ogTitle = document.querySelector('meta[property="og:title"]');
+    if (ogTitle) ogTitle.setAttribute('content', brandName);
+
+    const appleTitle = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+    if (appleTitle) appleTitle.setAttribute('content', brandName);
+
+    const iconLink = document.querySelector('link[rel="icon"]');
+    if (iconLink) iconLink.setAttribute('href', iconHref);
+
+    document.querySelectorAll('link[rel="apple-touch-icon"]').forEach((el) => {
+      el.setAttribute('href', iconHref);
+    });
+
+    let manifestLink = document.querySelector('link[rel="manifest"]');
+    if (!manifestLink) {
+      manifestLink = document.createElement('link');
+      manifestLink.setAttribute('rel', 'manifest');
+      document.head.appendChild(manifestLink);
+    }
+    manifestLink.setAttribute('href', manifestHref);
+  }, [tenantSlug, tenantBranding, lang]);
 
   // Register global 401 handler -> clears token and returns to Login
   useEffect(() => {
@@ -562,9 +708,26 @@ export default function App() {
   }, [isAuthenticated]);
 
   // Login Handler -> POST /auth/login.php
-  const handleLoginSubmit = async (identifier: string, password: string) => {
-    const raw = await webstackApi.login(identifier, password);
-    const { token, courier: profile } = extractAuthPayload(raw);
+  const handleLoginSubmit = async (
+    identifier: string,
+    password: string,
+    submittedTenantSlug: string
+  ) => {
+    const cleanSubmittedSlug = sanitizeTenantSlug(submittedTenantSlug || tenantSlug);
+    const prevSavedSlug = sanitizeTenantSlug(tenantSlug);
+    if (prevSavedSlug && cleanSubmittedSlug && prevSavedSlug !== cleanSubmittedSlug) {
+      clearAuthSession();
+      resetInMemoryTenantSession();
+    }
+
+    const raw = await webstackApi.login(identifier, password, cleanSubmittedSlug);
+    const {
+      token,
+      courier: profile,
+      tenantSlug: responseTenantSlug,
+      tenantBranding: responseBranding,
+    } = extractAuthPayload(raw);
+
     if (!token) {
       throw new Error(
         lang === 'ar'
@@ -572,6 +735,19 @@ export default function App() {
           : 'Unable to complete sign in, please try again.'
       );
     }
+
+    const finalSlug = saveTenantSlug(responseTenantSlug || cleanSubmittedSlug);
+    setTenantSlug(finalSlug);
+
+    if (responseBranding && finalSlug) {
+      const savedBranding = saveTenantBranding(finalSlug, responseBranding);
+      if (savedBranding) {
+        setTenantBranding(savedBranding);
+      }
+    } else if (finalSlug) {
+      void lookupTenantBranding(finalSlug);
+    }
+
     saveAuthSession(token, profile, false);
     setCourier(profile);
     setIsAuthenticated(true);
@@ -582,7 +758,7 @@ export default function App() {
     );
   };
 
-  // Logout Handler -> POST /auth/logout.php
+  // Logout Handler -> POST /auth/logout.php (preserves saved tenant slug for easy re-login)
   const handleLogout = async () => {
     try {
       await webstackApi.logout();
@@ -590,12 +766,8 @@ export default function App() {
       // Proceed with local sign-out even if offline
     }
     clearAuthSession();
-    confirmedReceivedTransferIdsRef.current.clear();
-    seenServerTransferTrackingsRef.current.clear();
-    setReceivedTransfersCustody([]);
+    resetInMemoryTenantSession();
     setIsAuthenticated(false);
-    setSelectedShipment(null);
-    setOutcomeTarget(null);
     setActiveTab('tasks');
   };
 
@@ -1136,7 +1308,21 @@ export default function App() {
         <ToastBanner toast={toast} />
         <LoginScreen
           lang={lang}
+          initialTenantSlug={tenantSlug}
+          tenantFromUrl={tenantFromUrl}
+          branding={tenantBranding}
+          brandingLoading={brandingLoading}
           onToggleLanguage={setLang}
+          onTenantSlugChange={(slug) => {
+            const clean = sanitizeTenantSlug(slug);
+            setTenantSlug(clean);
+            if (!clean) {
+              setTenantBranding(null);
+            } else {
+              setTenantBranding(getStoredTenantBranding(clean));
+            }
+          }}
+          onLookupTenantBranding={lookupTenantBranding}
           onLoginSubmit={handleLoginSubmit}
         />
       </>
@@ -1144,7 +1330,11 @@ export default function App() {
   }
 
   const activeCurrencySymbol =
-    apiCurrencySymbol || custody.currencySymbol || courier.currencySymbol || t(lang, 'currency');
+    apiCurrencySymbol ||
+    custody.currencySymbol ||
+    courier.currencySymbol ||
+    tenantBranding?.currencySymbol ||
+    t(lang, 'currency');
 
   const pendingTaskCount =
     tasks.filter(
@@ -1174,6 +1364,7 @@ export default function App() {
       <AppHeader
         title={headerTitle}
         courier={courier}
+        branding={tenantBranding}
         lang={lang}
         isOnline={isOnline}
         showBack={Boolean(selectedShipment)}

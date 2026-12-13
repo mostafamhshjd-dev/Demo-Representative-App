@@ -1,4 +1,4 @@
-// WebStack Courier API Configuration & Authenticated Request Helper
+// WebStack Courier API Configuration, Multi-Tenant Slug Isolation & White-Label Branding
 
 // مدة التحديث التلقائي للبيانات والمهام بالثواني — غيّر الرقم إلى 15 عند النقل إلى VPS
 export const COURIER_POLL_SECONDS = 60;
@@ -6,6 +6,10 @@ export const COURIER_POLL_SECONDS = 60;
 export const API_BASE_URL = (
   import.meta.env.VITE_API_BASE_URL || '/api/v1'
 ).replace(/\/+$/, '');
+
+export const DEFAULT_TENANT_SLUG = sanitizeTenantSlug(
+  import.meta.env.VITE_TENANT_SLUG || ''
+);
 
 export const STORAGE_KEYS = {
   TOKEN: 'webstack_courier_token',
@@ -15,9 +19,60 @@ export const STORAGE_KEYS = {
   LANG: 'webstack_courier_lang',
   SHIFT_ACTIVE: 'webstack_courier_shift',
   SOUND_ENABLED: 'webstack_courier_sound',
+  TENANT: 'webstack_courier_tenant',
+  BRANDING_PREFIX: 'webstack_courier_branding_',
 };
 
+const INFINITY_CHALLENGE_KEY = 'ws_if_challenge_reloaded';
+
 let unauthorizedHandler = null;
+
+/**
+ * Sanitize tenant slug to safe lowercase alphanumeric, hyphen, and underscore characters.
+ */
+export function sanitizeTenantSlug(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '');
+}
+
+/**
+ * Read ?c=CODE from window.location.search and sanitize it.
+ */
+export function getUrlTenantSlug() {
+  if (typeof window === 'undefined') return '';
+  try {
+    const params = new URLSearchParams(window.location.search || '');
+    return sanitizeTenantSlug(params.get('c') || '');
+  } catch {
+    return '';
+  }
+}
+
+export function getTenantSlug() {
+  try {
+    const saved = sanitizeTenantSlug(localStorage.getItem(STORAGE_KEYS.TENANT) || '');
+    return saved || DEFAULT_TENANT_SLUG;
+  } catch {
+    return DEFAULT_TENANT_SLUG;
+  }
+}
+
+export function saveTenantSlug(slug) {
+  const clean = sanitizeTenantSlug(slug);
+  try {
+    if (clean) {
+      localStorage.setItem(STORAGE_KEYS.TENANT, clean);
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.TENANT);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+  return clean;
+}
 
 /**
  * Register a global handler invoked whenever the API responds with HTTP 401.
@@ -65,6 +120,10 @@ export function isDemoSession() {
   }
 }
 
+/**
+ * Clear auth session keys on logout or tenant switch.
+ * Intentionally preserves STORAGE_KEYS.TENANT to streamline re-login.
+ */
 export function clearAuthSession() {
   try {
     localStorage.removeItem(STORAGE_KEYS.TOKEN);
@@ -76,15 +135,160 @@ export function clearAuthSession() {
 }
 
 /**
+ * Enforce strict tenant isolation on boot:
+ * - Reads ?c=CODE from URL.
+ * - If ?c=NEW_CODE differs from stored tenant, immediately clears old session & saves new slug.
+ */
+export function initTenantFromUrl() {
+  const urlSlug = getUrlTenantSlug();
+  let storedSlug = '';
+  try {
+    storedSlug = sanitizeTenantSlug(localStorage.getItem(STORAGE_KEYS.TENANT) || '');
+  } catch {
+    storedSlug = '';
+  }
+
+  if (urlSlug) {
+    const switched = Boolean(storedSlug && storedSlug !== urlSlug) || (!storedSlug && Boolean(getAuthToken()));
+    if (switched) {
+      clearAuthSession();
+    }
+    saveTenantSlug(urlSlug);
+    return {
+      tenantSlug: urlSlug,
+      switched,
+      fromUrl: true,
+    };
+  }
+
+  const fallbackSlug = storedSlug || DEFAULT_TENANT_SLUG;
+  if (fallbackSlug && !storedSlug) {
+    saveTenantSlug(fallbackSlug);
+  }
+  return {
+    tenantSlug: fallbackSlug,
+    switched: false,
+    fromUrl: false,
+  };
+}
+
+// Run immediately on module load so localStorage is sanitized before React state initializes
+export const BOOT_TENANT_STATE = initTenantFromUrl();
+
+export function resolveApiAssetUrl(rawUrl) {
+  if (typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  if (/^(https?:|data:|blob:)/i.test(trimmed)) return trimmed;
+
+  if (/^https?:\/\//i.test(API_BASE_URL)) {
+    try {
+      const origin = new URL(API_BASE_URL).origin;
+      return new URL(trimmed, origin).href;
+    } catch {
+      return trimmed;
+    }
+  }
+  return trimmed;
+}
+
+export function normalizeTenantBranding(raw, fallbackSlug = '') {
+  const container =
+    raw && typeof raw === 'object'
+      ? raw.data ?? raw.tenant ?? raw.branding ?? raw.company ?? raw
+      : {};
+  const b = container && typeof container === 'object' ? container : {};
+
+  const slug = sanitizeTenantSlug(
+    String(b.slug ?? b.tenant_slug ?? b.code ?? fallbackSlug ?? '')
+  );
+  const name = String(
+    b.app_name ??
+      b.courier_app_name ??
+      b.name ??
+      b.company_name ??
+      b.tenant_name ??
+      b.title ??
+      ''
+  ).trim();
+  const nameAr = String(b.name_ar ?? b.app_name_ar ?? b.company_name_ar ?? name).trim();
+  const nameEn = String(b.name_en ?? b.app_name_en ?? b.company_name_en ?? name).trim();
+  const logoRaw = String(
+    b.logo_url ?? b.logo ?? b.icon_url ?? b.app_icon ?? b.company_logo ?? ''
+  ).trim();
+  const logoUrl = resolveApiAssetUrl(logoRaw);
+  const currencySymbol = String(
+    b.currency_symbol ?? b.currency ?? b.currency_code ?? ''
+  ).trim();
+  const apkRaw = String(
+    b.apk_url ?? b.android_apk_url ?? b.download_url ?? b.courier_apk_url ?? ''
+  ).trim();
+  const apkUrl = resolveApiAssetUrl(apkRaw);
+  const supportPhone = String(
+    b.support_phone ?? b.dispatcher_phone ?? b.branch_phone ?? b.phone ?? ''
+  ).trim();
+
+  return {
+    slug,
+    name: name || nameAr || nameEn,
+    nameAr: nameAr || undefined,
+    nameEn: nameEn || undefined,
+    logoUrl: logoUrl || undefined,
+    currencySymbol: currencySymbol || undefined,
+    apkUrl: apkUrl || undefined,
+    supportPhone: supportPhone || undefined,
+  };
+}
+
+export function getStoredTenantBranding(slug) {
+  const clean = sanitizeTenantSlug(slug);
+  if (!clean) return null;
+  try {
+    const raw = localStorage.getItem(`${STORAGE_KEYS.BRANDING_PREFIX}${clean}`);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveTenantBranding(slug, branding) {
+  const clean = sanitizeTenantSlug(slug || branding?.slug || '');
+  if (!clean || !branding) return null;
+  const normalized = { ...branding, slug: clean };
+  try {
+    localStorage.setItem(
+      `${STORAGE_KEYS.BRANDING_PREFIX}${clean}`,
+      JSON.stringify(normalized)
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+  return normalized;
+}
+
+export function getTenantManifestUrl(slug) {
+  const clean = sanitizeTenantSlug(slug);
+  if (!clean) return './manifest.json';
+  return `${API_BASE_URL}/tenant/manifest.php?c=${encodeURIComponent(clean)}&app=courier`;
+}
+
+/**
  * Authenticated HTTP helper for WebStack Courier API.
- * Automatically injects Authorization: Bearer <token> and handles HTTP 401
- * by clearing the local session and redirecting to the login screen.
+ * Automatically injects X-Tenant-Slug, Authorization: Bearer <token>, X-Auth-Token,
+ * handles InfinityFree __test / aes.js challenge safely, and handles HTTP 401/422.
  *
  * @param {string} endpoint - Endpoint path, e.g. '/courier/tasks.php'
- * @param {RequestInit & { skipAuth?: boolean, query?: Record<string, string | number | undefined> }} [options]
+ * @param {RequestInit & { skipAuth?: boolean, tenantSlug?: string, query?: Record<string, string | number | undefined> }} [options]
  */
 export async function apiRequest(endpoint, options = {}) {
-  const { skipAuth = false, query, headers: customHeaders = {}, body, ...rest } = options;
+  const {
+    skipAuth = false,
+    tenantSlug: explicitTenantSlug,
+    query,
+    headers: customHeaders = {},
+    body,
+    ...rest
+  } = options;
 
   let url = endpoint.startsWith('http')
     ? endpoint
@@ -108,6 +312,13 @@ export async function apiRequest(endpoint, options = {}) {
     Accept: 'application/json',
     ...customHeaders,
   };
+
+  const activeTenantSlug = sanitizeTenantSlug(
+    explicitTenantSlug !== undefined ? explicitTenantSlug : getTenantSlug()
+  );
+  if (activeTenantSlug) {
+    headers['X-Tenant-Slug'] = activeTenantSlug;
+  }
 
   const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
   if (!isFormData && body !== undefined && !headers['Content-Type']) {
@@ -151,6 +362,9 @@ export async function apiRequest(endpoint, options = {}) {
     if (statusCode === 0) {
       return 'تعذر الاتصال بالخادم، يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى.';
     }
+    if (statusCode === 422) {
+      return 'كود الشركة غير صحيح أو غير مفعّل، يرجى التحقق من الكود والمحاولة مرة أخرى.';
+    }
     if (statusCode === 401) {
       return isLoginRequest
         ? 'بيانات الدخول غير صحيحة، يرجى التأكد من رقم الهاتف وكلمة المرور.'
@@ -185,12 +399,47 @@ export async function apiRequest(endpoint, options = {}) {
   }
 
   const rawText = await response.text();
+
+  // Safely handle InfinityFree anti-bot JS challenge (__test / aes.js) via single sessionStorage reload
+  const isInfinityFreeChallenge =
+    typeof rawText === 'string' &&
+    /<script/i.test(rawText) &&
+    (/__test/i.test(rawText) || /aes\.js/i.test(rawText) || /slowAES/i.test(rawText));
+
+  if (isInfinityFreeChallenge) {
+    let alreadyReloaded = false;
+    try {
+      alreadyReloaded = sessionStorage.getItem(INFINITY_CHALLENGE_KEY) === '1';
+      if (!alreadyReloaded && typeof window !== 'undefined') {
+        sessionStorage.setItem(INFINITY_CHALLENGE_KEY, '1');
+        window.location.reload();
+        return new Promise(() => {});
+      }
+    } catch {
+      // Ignore sessionStorage restrictions
+    }
+    const challengeErr = new Error(
+      'جاري التحقق من أمان الاتصال بالخادم، يرجى تحديث الصفحة والمحاولة مرة أخرى.'
+    );
+    challengeErr.status = 503;
+    challengeErr.isChallengeError = true;
+    throw challengeErr;
+  }
+
   let data = null;
   if (rawText) {
     try {
       data = JSON.parse(rawText);
     } catch {
       data = null;
+    }
+  }
+
+  if (data !== null) {
+    try {
+      sessionStorage.removeItem(INFINITY_CHALLENGE_KEY);
+    } catch {
+      // Ignore
     }
   }
 
@@ -204,14 +453,23 @@ export async function apiRequest(endpoint, options = {}) {
     const message = extractCleanApiMessage(data, 401, skipAuth);
     const err = new Error(message);
     err.status = 401;
+    err.code = 401;
     err.data = data;
     throw err;
   }
 
+  const responseCode =
+    data && typeof data === 'object' && data.code !== undefined
+      ? Number(data.code)
+      : response.status;
+
   if (!response.ok || (data && data.success === false)) {
-    const message = extractCleanApiMessage(data, response.status, skipAuth);
+    const effectiveStatus =
+      response.status === 422 || responseCode === 422 ? 422 : response.status;
+    const message = extractCleanApiMessage(data, effectiveStatus, skipAuth);
     const err = new Error(message);
-    err.status = response.status;
+    err.status = effectiveStatus;
+    err.code = Number.isNaN(responseCode) ? effectiveStatus : responseCode;
     err.data = data;
     throw err;
   }
@@ -237,12 +495,40 @@ export async function apiRequest(endpoint, options = {}) {
   return data;
 }
 
+/**
+ * Fetch White-Label tenant branding (company name, logo_url, currency, apk_url) without token.
+ */
+export async function fetchTenantBranding(slug) {
+  const clean = sanitizeTenantSlug(slug);
+  if (!clean) return null;
+
+  const raw = await apiRequest('/tenant/branding.php', {
+    method: 'GET',
+    skipAuth: true,
+    tenantSlug: clean,
+    query: { c: clean },
+  });
+
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+
+  const normalized = normalizeTenantBranding(raw, clean);
+  if (!normalized.slug && !normalized.name && !normalized.logoUrl) {
+    return null;
+  }
+  return saveTenantBranding(clean, normalized);
+}
+
 export const webstackApi = {
-  login: (identifier, password) =>
-    apiRequest('/auth/login.php', {
+  login: (identifier, password, tenantSlug) => {
+    const resolvedSlug = sanitizeTenantSlug(tenantSlug || getTenantSlug());
+    return apiRequest('/auth/login.php', {
       method: 'POST',
       skipAuth: true,
+      tenantSlug: resolvedSlug,
       body: {
+        tenant_slug: resolvedSlug,
         phone: identifier,
         mobile: identifier,
         username: identifier,
@@ -255,13 +541,16 @@ export const webstackApi = {
             ? navigator.userAgent.slice(0, 80)
             : 'WebStack Courier',
       },
-    }),
+    });
+  },
 
   logout: () =>
     apiRequest('/auth/logout.php', {
       method: 'POST',
       body: { app_type: 'courier' },
     }),
+
+  getTenantBranding: (slug) => fetchTenantBranding(slug),
 
   getTasks: (params) =>
     apiRequest('/courier/tasks.php', {

@@ -246,3 +246,15 @@ export interface ShiftSettlementRecord {
   parcelsReturned: number;
   status: 'settled' | 'verified';
 }
+
+export interface TenantBranding {
+  slug: string;
+  name: string;
+  nameAr?: string;
+  nameEn?: string;
+  logoUrl?: string;
+  currencySymbol?: string;
+  apkUrl?: string;
+  supportPhone?: string;
+}
+

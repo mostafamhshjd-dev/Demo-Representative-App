@@ -1,11 +1,193 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 
-const androidRoot = path.resolve(process.cwd(), 'android');
+const cwd = process.cwd();
+const args = process.argv.slice(2);
+const prepareAssetsOnly = args.includes('--prepare-assets');
+
+function getArgValue(flag) {
+  const prefix = `${flag}=`;
+  const hit = args.find((a) => a.startsWith(prefix));
+  return hit ? hit.slice(prefix.length) : '';
+}
+
+const tenantSlug = (
+  process.env.TENANT_SLUG ||
+  getArgValue('--tenant-slug') ||
+  ''
+)
+  .trim()
+  .toLowerCase()
+  .replace(/[^a-z0-9_-]/g, '');
+
+const logoUrl = (
+  process.env.TENANT_LOGO_URL ||
+  getArgValue('--logo-url') ||
+  ''
+).trim();
+
+const customAppName = (
+  process.env.APP_NAME ||
+  getArgValue('--app-name') ||
+  ''
+).trim();
+
+const customAppId = (
+  process.env.APP_ID ||
+  getArgValue('--app-id') ||
+  ''
+).trim();
+
+const capacitorConfigPath = path.join(cwd, 'capacitor.config.json');
+let capacitorConfig = {};
+if (fs.existsSync(capacitorConfigPath)) {
+  try {
+    capacitorConfig = JSON.parse(fs.readFileSync(capacitorConfigPath, 'utf8'));
+  } catch {
+    capacitorConfig = {};
+  }
+}
+
+const effectiveAppName = customAppName || capacitorConfig.appName || '';
+const effectiveAppId = customAppId || capacitorConfig.appId || '';
+
+function commandExists(cmd) {
+  try {
+    execFileSync('which', [cmd], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function generate512Png(sourcePath, destPath) {
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+
+  // Prefer Python Pillow (supports PNG/JPG/WebP + exact 512x512 RGBA PNG output)
+  if (commandExists('python3')) {
+    try {
+      const pyScript = `
+import sys
+from PIL import Image
+src, dst = sys.argv[1], sys.argv[2]
+img = Image.open(src).convert("RGBA")
+canvas = Image.new("RGBA", (512, 512), (255, 255, 255, 0))
+img.thumbnail((512, 512), Image.Resampling.LANCZOS)
+x = (512 - img.width) // 2
+y = (512 - img.height) // 2
+canvas.paste(img, (x, y), img)
+canvas.save(dst, "PNG")
+`;
+      execFileSync('python3', ['-c', pyScript, sourcePath, destPath], {
+        stdio: 'pipe',
+      });
+      console.log(
+        `[ensure-android-permissions] Generated 512x512 Play Store PNG via Pillow: ${path.relative(cwd, destPath)}`
+      );
+      return true;
+    } catch {
+      // Fallback to ImageMagick
+    }
+  }
+
+  // Fallback to ImageMagick convert/magick
+  for (const bin of ['magick', 'convert']) {
+    if (commandExists(bin)) {
+      try {
+        execFileSync(
+          bin,
+          [
+            sourcePath,
+            '-background',
+            'none',
+            '-gravity',
+            'center',
+            '-resize',
+            '512x512',
+            '-extent',
+            '512x512',
+            `PNG32:${destPath}`,
+          ],
+          { stdio: 'pipe' }
+        );
+        console.log(
+          `[ensure-android-permissions] Generated 512x512 Play Store PNG via ${bin}: ${path.relative(cwd, destPath)}`
+        );
+        return true;
+      } catch {
+        // Try next tool
+      }
+    }
+  }
+
+  // Last resort copy
+  fs.copyFileSync(sourcePath, destPath);
+  console.log(
+    `[ensure-android-permissions] Copied icon to ${path.relative(cwd, destPath)} (install Pillow or ImageMagick for auto-resize to 512x512).`
+  );
+  return false;
+}
+
+async function prepareWhiteLabelAssets() {
+  const assetsDir = path.join(cwd, 'assets');
+  const iconOnlyPath = path.join(assetsDir, 'icon-only.png');
+  const iconForegroundPath = path.join(assetsDir, 'icon-foreground.png');
+  const playStoreIconName = tenantSlug
+    ? `playstore-icon-512-${tenantSlug}.png`
+    : 'playstore-icon-512.png';
+  const playStoreIconPath = path.join(assetsDir, playStoreIconName);
+
+  if (logoUrl && /^https?:\/\//i.test(logoUrl)) {
+    console.log(`[ensure-android-permissions] Downloading custom tenant logo from: ${logoUrl}`);
+    const res = await fetch(logoUrl);
+    if (!res.ok) {
+      throw new Error(`Failed to download logo_url (${res.status} ${res.statusText})`);
+    }
+    const arrayBuffer = await res.arrayBuffer();
+    const buffer = Buffer.from(arrayBuffer);
+    if (buffer.length < 64) {
+      throw new Error('Downloaded logo_url file appears empty or invalid.');
+    }
+
+    fs.mkdirSync(assetsDir, { recursive: true });
+    const tempDownloadPath = path.join(assetsDir, '_downloaded_logo_tmp');
+    fs.writeFileSync(tempDownloadPath, buffer);
+
+    // Convert/normalize downloaded logo to 512x512 PNG for Play Store & Capacitor icon sources
+    generate512Png(tempDownloadPath, playStoreIconPath);
+    fs.copyFileSync(playStoreIconPath, iconOnlyPath);
+    fs.copyFileSync(playStoreIconPath, iconForegroundPath);
+
+    // Also update bundled web & public logos for offline/local APK shell
+    const publicLogo = path.join(cwd, 'public', 'webstack-logo.png');
+    const srcLogo = path.join(cwd, 'src', 'assets', 'webstack-logo.png');
+    if (fs.existsSync(path.dirname(publicLogo))) {
+      fs.copyFileSync(playStoreIconPath, publicLogo);
+    }
+    if (fs.existsSync(path.dirname(srcLogo))) {
+      fs.copyFileSync(playStoreIconPath, srcLogo);
+    }
+
+    fs.rmSync(tempDownloadPath, { force: true });
+    console.log('[ensure-android-permissions] Updated Capacitor & Play Store icons from custom logo_url.');
+  } else if (fs.existsSync(iconOnlyPath)) {
+    generate512Png(iconOnlyPath, playStoreIconPath);
+  }
+}
+
+await prepareWhiteLabelAssets();
+
+if (prepareAssetsOnly) {
+  console.log('[ensure-android-permissions] Asset preparation complete.');
+  process.exit(0);
+}
+
+const androidRoot = path.join(cwd, 'android');
 const manifestPath = path.join(androidRoot, 'app', 'src', 'main', 'AndroidManifest.xml');
 
 if (!fs.existsSync(manifestPath)) {
-  console.log('[ensure-android-permissions] AndroidManifest.xml not found, skipping.');
+  console.log('[ensure-android-permissions] AndroidManifest.xml not found, skipping native patches.');
   process.exit(0);
 }
 
@@ -68,27 +250,99 @@ if (manifestChanged) {
   console.log('[ensure-android-permissions] AndroidManifest.xml already up to date.');
 }
 
-// 2. Enable Data Binding in android/app/build.gradle (required by @capacitor-mlkit/barcode-scanning)
+// 2. Update android/app/src/main/res/values/strings.xml with custom app_name if provided
+const stringsXmlPath = path.join(androidRoot, 'app', 'src', 'main', 'res', 'values', 'strings.xml');
+if (effectiveAppName && fs.existsSync(stringsXmlPath)) {
+  const escapedName = effectiveAppName
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, "\\'");
+
+  let stringsXml = fs.readFileSync(stringsXmlPath, 'utf8');
+  stringsXml = stringsXml.replace(
+    /<string name="app_name">.*?<\/string>/,
+    `<string name="app_name">${escapedName}</string>`
+  );
+  stringsXml = stringsXml.replace(
+    /<string name="title_activity_main">.*?<\/string>/,
+    `<string name="title_activity_main">${escapedName}</string>`
+  );
+  fs.writeFileSync(stringsXmlPath, stringsXml, 'utf8');
+  console.log(`[ensure-android-permissions] Updated Android strings.xml app_name -> ${effectiveAppName}`);
+}
+
+// 3. Enable Data Binding, update applicationId & optional Release Signing in android/app/build.gradle
 const appBuildGradlePath = path.join(androidRoot, 'app', 'build.gradle');
 if (fs.existsSync(appBuildGradlePath)) {
   let gradle = fs.readFileSync(appBuildGradlePath, 'utf8');
+  let gradleChanged = false;
+
   if (!gradle.includes('dataBinding')) {
     gradle = gradle.replace(
       /android\s*\{/,
       `android {\n    buildFeatures {\n        dataBinding true\n    }`
     );
-    fs.writeFileSync(appBuildGradlePath, gradle, 'utf8');
+    gradleChanged = true;
     console.log(
       '[ensure-android-permissions] Enabled buildFeatures.dataBinding in android/app/build.gradle.'
     );
-  } else {
-    console.log(
-      '[ensure-android-permissions] dataBinding already configured in android/app/build.gradle.'
+  }
+
+  if (effectiveAppId && /applicationId\s+"[^"]+"/.test(gradle)) {
+    const nextGradle = gradle.replace(
+      /applicationId\s+"[^"]+"/,
+      `applicationId "${effectiveAppId}"`
     );
+    if (nextGradle !== gradle) {
+      gradle = nextGradle;
+      gradleChanged = true;
+      console.log(
+        `[ensure-android-permissions] Updated applicationId -> ${effectiveAppId}`
+      );
+    }
+  }
+
+  const keystorePath = (process.env.ANDROID_KEYSTORE_PATH || '').trim();
+  const keystorePass = (process.env.ANDROID_KEYSTORE_PASSWORD || '').trim();
+  const keyAlias = (process.env.ANDROID_KEY_ALIAS || '').trim();
+  const keyPass = (process.env.ANDROID_KEY_PASSWORD || keystorePass).trim();
+
+  if (
+    keystorePath &&
+    keystorePass &&
+    keyAlias &&
+    fs.existsSync(keystorePath) &&
+    !gradle.includes('signingConfigs')
+  ) {
+    const escapedKs = keystorePath.replace(/\\/g, '/');
+    const signingBlock = `    signingConfigs {
+        release {
+            storeFile file("${escapedKs}")
+            storePassword "${keystorePass}"
+            keyAlias "${keyAlias}"
+            keyPassword "${keyPass}"
+        }
+    }
+    buildTypes {`;
+    if (gradle.includes('buildTypes {')) {
+      gradle = gradle.replace('buildTypes {', signingBlock);
+      gradle = gradle.replace(
+        /release\s*\{/,
+        `release {\n            signingConfig signingConfigs.release`
+      );
+      gradleChanged = true;
+      console.log('[ensure-android-permissions] Configured release signingConfig in android/app/build.gradle.');
+    }
+  }
+
+  if (gradleChanged) {
+    fs.writeFileSync(appBuildGradlePath, gradle, 'utf8');
   }
 }
 
-// 3. Patch MainActivity.java to also grant WebView RESOURCE_VIDEO_CAPTURE + runtime CAMERA permission
+// 4. Patch MainActivity.java to also grant WebView RESOURCE_VIDEO_CAPTURE + runtime CAMERA permission
 function findFileRecursive(dir, filename) {
   if (!fs.existsSync(dir)) return null;
   const entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -110,7 +364,7 @@ const mainActivityPath = findFileRecursive(javaSrcDir, 'MainActivity.java');
 if (mainActivityPath) {
   const existingJava = fs.readFileSync(mainActivityPath, 'utf8');
   const pkgMatch = existingJava.match(/^\s*package\s+([a-zA-Z0-9_.]+)\s*;/m);
-  const packageName = pkgMatch ? pkgMatch[1] : 'uk.codix.webstack.courier';
+  const packageName = pkgMatch ? pkgMatch[1] : effectiveAppId || 'uk.codix.webstack.courier';
 
   const patchedJava = `package ${packageName};
 
@@ -190,7 +444,7 @@ public class MainActivity extends BridgeActivity {
 
   fs.writeFileSync(mainActivityPath, patchedJava, 'utf8');
   console.log(
-    `[ensure-android-permissions] Patched ${path.relative(process.cwd(), mainActivityPath)} with WebView camera runtime permission handler.`
+    `[ensure-android-permissions] Patched ${path.relative(cwd, mainActivityPath)} with WebView camera runtime permission handler.`
   );
 } else {
   console.log('[ensure-android-permissions] MainActivity.java not found, skipping Java patch.');

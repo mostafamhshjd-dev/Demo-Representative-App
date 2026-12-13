@@ -1,12 +1,13 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import webstackLogo from '../assets/webstack-logo.png';
-import { CourierProfile, Language } from '../types/courier';
+import { CourierProfile, Language, TenantBranding } from '../types/courier';
 import { t } from '../i18n/translations';
 
 interface AppHeaderProps {
   title: string;
   courier: CourierProfile;
+  branding?: TenantBranding | null;
   lang: Language;
   isOnline?: boolean;
   showBack?: boolean;
@@ -17,12 +18,26 @@ interface AppHeaderProps {
 export const AppHeader: React.FC<AppHeaderProps> = ({
   title,
   courier,
+  branding,
   lang,
   isOnline = true,
   showBack,
   onBack,
   onAvatarClick,
 }) => {
+  const [logoError, setLogoError] = useState(false);
+
+  useEffect(() => {
+    setLogoError(false);
+  }, [branding?.logoUrl]);
+
+  const activeLogoSrc =
+    branding?.logoUrl && !logoError ? branding.logoUrl : webstackLogo;
+  const brandShortName =
+    (lang === 'ar' ? branding?.nameAr : branding?.nameEn) ||
+    branding?.name ||
+    t(lang, 'appShort');
+
   const initials = courier.name
     .split(' ')
     .slice(0, 2)
@@ -47,10 +62,11 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
               )}
             </button>
           ) : (
-            <div className="w-9 h-9 rounded-xl bg-white p-1 flex items-center justify-center shadow-sm shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-white p-1 flex items-center justify-center shadow-sm shrink-0 overflow-hidden">
               <img
-                src={webstackLogo}
-                alt="WebStack"
+                src={activeLogoSrc}
+                alt={brandShortName}
+                onError={() => setLogoError(true)}
                 className="w-full h-full object-contain"
               />
             </div>
@@ -58,7 +74,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
 
           <div className="flex flex-col min-w-0">
             <span className="text-[11px] text-on-surface-variant font-medium leading-none truncate">
-              {t(lang, 'appShort')}
+              {brandShortName}
             </span>
             <h1 className="font-display text-base font-bold text-on-surface truncate leading-tight mt-0.5">
               {title}
