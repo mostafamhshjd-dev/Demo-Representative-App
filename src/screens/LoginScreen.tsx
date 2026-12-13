@@ -1,11 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
-  Building2,
-  Edit3,
   Eye,
   EyeOff,
   Headphones,
+  Link2,
   Loader2,
   Lock,
   LogIn,
@@ -24,13 +23,9 @@ import { sanitizeTenantSlug } from '../config/api.js';
 
 interface LoginScreenProps {
   lang: Language;
-  initialTenantSlug: string;
-  tenantFromUrl: boolean;
+  tenantSlug: string;
   branding: TenantBranding | null;
-  brandingLoading?: boolean;
   onToggleLanguage: (lang: Language) => void;
-  onTenantSlugChange: (slug: string) => void;
-  onLookupTenantBranding: (slug: string) => Promise<void>;
   onLoginSubmit: (
     identifier: string,
     password: string,
@@ -40,84 +35,24 @@ interface LoginScreenProps {
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   lang,
-  initialTenantSlug,
-  tenantFromUrl,
+  tenantSlug,
   branding,
-  brandingLoading = false,
   onToggleLanguage,
-  onTenantSlugChange,
-  onLookupTenantBranding,
   onLoginSubmit,
 }) => {
-  const [tenantInput, setTenantInput] = useState(() =>
-    sanitizeTenantSlug(initialTenantSlug)
-  );
-  const [isEditingTenant, setIsEditingTenant] = useState(
-    () => !(tenantFromUrl && Boolean(sanitizeTenantSlug(initialTenantSlug)))
-  );
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [tenantFieldError, setTenantFieldError] = useState(false);
   const [showSupportModal, setShowSupportModal] = useState(false);
   const [logoError, setLogoError] = useState(false);
-
-  const tenantInputRef = useRef<HTMLInputElement | null>(null);
-  const lastLookedUpSlugRef = useRef<string>(sanitizeTenantSlug(initialTenantSlug));
-
-  useEffect(() => {
-    const clean = sanitizeTenantSlug(initialTenantSlug);
-    setTenantInput(clean);
-    if (tenantFromUrl && clean) {
-      setIsEditingTenant(false);
-    }
-  }, [initialTenantSlug, tenantFromUrl]);
 
   useEffect(() => {
     setLogoError(false);
   }, [branding?.logoUrl]);
 
-  const cleanTenantSlug = sanitizeTenantSlug(tenantInput);
-
-  // Debounced live lookup when typing in the Tenant Code field
-  useEffect(() => {
-    if (!cleanTenantSlug) return;
-    if (cleanTenantSlug === lastLookedUpSlugRef.current && branding?.slug === cleanTenantSlug) {
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      lastLookedUpSlugRef.current = cleanTenantSlug;
-      void onLookupTenantBranding(cleanTenantSlug);
-    }, 450);
-    return () => window.clearTimeout(timer);
-  }, [cleanTenantSlug, branding?.slug, onLookupTenantBranding]);
-
-  const handleTenantInputChange = (val: string) => {
-    const sanitized = sanitizeTenantSlug(val);
-    setTenantInput(sanitized);
-    setTenantFieldError(false);
-    onTenantSlugChange(sanitized);
-  };
-
-  const handleTenantBlur = () => {
-    if (!cleanTenantSlug) return;
-    if (cleanTenantSlug !== lastLookedUpSlugRef.current || branding?.slug !== cleanTenantSlug) {
-      lastLookedUpSlugRef.current = cleanTenantSlug;
-      void onLookupTenantBranding(cleanTenantSlug);
-    }
-  };
-
-  const handleSwitchToEditTenant = () => {
-    setIsEditingTenant(true);
-    setTenantFieldError(false);
-    window.setTimeout(() => {
-      tenantInputRef.current?.focus();
-      tenantInputRef.current?.select();
-    }, 30);
-  };
-
+  const cleanTenantSlug = sanitizeTenantSlug(tenantSlug);
   const activeLogoSrc =
     branding?.logoUrl && !logoError ? branding.logoUrl : webstackLogo;
   const displayBrandName =
@@ -129,13 +64,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    setTenantFieldError(false);
 
     if (!cleanTenantSlug) {
-      setTenantFieldError(true);
-      setIsEditingTenant(true);
-      setErrorMsg(t(lang, 'tenantCodeRequired'));
-      window.setTimeout(() => tenantInputRef.current?.focus(), 20);
+      setErrorMsg(t(lang, 'openViaCompanyLinkDesc'));
       return;
     }
 
@@ -182,7 +113,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       } else if (rawMsg && !isTechnical(rawMsg)) {
         displayMsg = rawMsg;
       } else if (isTenantError) {
-        displayMsg = t(lang, 'invalidTenantCode');
+        displayMsg = t(lang, 'openViaCompanyLinkDesc');
       } else if (apiErr?.isNetworkError || apiErr?.status === 0) {
         displayMsg =
           lang === 'ar'
@@ -201,15 +132,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       }
 
       setErrorMsg(displayMsg);
-
-      if (isTenantError) {
-        setTenantFieldError(true);
-        setIsEditingTenant(true);
-        window.setTimeout(() => {
-          tenantInputRef.current?.focus();
-          tenantInputRef.current?.select();
-        }, 30);
-      }
     } finally {
       setLoading(false);
     }
@@ -274,6 +196,23 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             </p>
           </div>
 
+          {/* Polite Notice if opened without ?c=CODE and no saved/baked tenant */}
+          {!cleanTenantSlug && (
+            <div className="w-full mb-5 p-4 rounded-2xl bg-secondary/10 border border-secondary/35 flex items-start gap-3 shadow-sm">
+              <div className="w-9 h-9 rounded-full bg-secondary/15 text-secondary flex items-center justify-center shrink-0 mt-0.5">
+                <Link2 className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="font-display text-xs sm:text-sm font-bold text-on-surface mb-1">
+                  {t(lang, 'openViaCompanyLinkTitle')}
+                </p>
+                <p className="text-xs text-on-surface-variant leading-relaxed">
+                  {t(lang, 'openViaCompanyLinkDesc')}
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Error Feedback */}
           {errorMsg && (
             <div className="w-full mb-4 px-4 py-3 rounded-2xl bg-error-container/30 border border-error/40 text-error text-xs sm:text-sm font-semibold flex items-center gap-2.5">
@@ -284,93 +223,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
           {/* Login Form */}
           <form onSubmit={handleSubmit} className="w-full flex flex-col gap-4">
-            {/* Tenant Code Card (from ?c=CODE) OR Required Input Field */}
-            {!isEditingTenant && cleanTenantSlug ? (
-              <div className="w-full bg-surface-container-low border border-primary/30 rounded-2xl px-4 py-3 flex items-center justify-between gap-3 shadow-sm">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-white p-1.5 border border-outline-variant/25 flex items-center justify-center shrink-0 overflow-hidden">
-                    <img
-                      src={activeLogoSrc}
-                      alt={displayBrandName}
-                      onError={() => setLogoError(true)}
-                      className="w-full h-full object-contain"
-                    />
-                  </div>
-                  <div className="flex flex-col min-w-0">
-                    <span className="text-[11px] font-semibold text-on-surface-variant">
-                      {t(lang, 'companyIdentityLabel')}
-                    </span>
-                    <span className="font-display text-sm font-bold text-on-surface truncate">
-                      {brandingLoading
-                        ? t(lang, 'loadingCompanyBranding')
-                        : branding?.name || cleanTenantSlug}
-                    </span>
-                    <span
-                      dir="ltr"
-                      className="text-[11px] font-telemetry font-bold text-primary truncate"
-                    >
-                      #{cleanTenantSlug}
-                    </span>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleSwitchToEditTenant}
-                  className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-surface-container-high hover:bg-surface-container-highest border border-outline-variant/30 text-[11px] font-bold text-on-surface-variant hover:text-on-surface transition-colors cursor-pointer"
-                >
-                  <Edit3 className="w-3.5 h-3.5 text-primary" />
-                  <span>{t(lang, 'changeCompanyCode')}</span>
-                </button>
-              </div>
-            ) : (
-              <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="tenant-slug-input"
-                  className="text-xs font-semibold text-on-surface-variant px-2 flex items-center justify-between"
-                >
-                  <span>{t(lang, 'tenantCodeLabel')}</span>
-                  <span className="text-primary text-[11px] font-bold flex items-center gap-1">
-                    {brandingLoading && <Loader2 className="w-3 h-3 animate-spin" />}
-                    <span>{t(lang, 'required')}</span>
-                  </span>
-                </label>
-                <div
-                  className={`relative flex items-center bg-surface-container-low border rounded-full shadow-sm transition-all ${
-                    tenantFieldError
-                      ? 'border-error ring-2 ring-error/25'
-                      : 'border-outline-variant/35 focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20'
-                  }`}
-                >
-                  <div className="ps-4 pe-2 flex items-center pointer-events-none text-on-surface-variant">
-                    <Building2 className="w-5 h-5" />
-                  </div>
-                  <input
-                    ref={tenantInputRef}
-                    id="tenant-slug-input"
-                    name="tenant-slug"
-                    type="text"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    dir="ltr"
-                    value={tenantInput}
-                    onChange={(e) => handleTenantInputChange(e.target.value)}
-                    onBlur={handleTenantBlur}
-                    placeholder={t(lang, 'tenantCodePlaceholder')}
-                    className={`w-full bg-transparent font-telemetry text-base font-semibold text-on-surface py-3.5 pe-4 ps-1 focus:outline-none placeholder:text-on-surface-variant/45 ${
-                      lang === 'ar' ? 'text-right' : 'text-left'
-                    }`}
-                  />
-                </div>
-                {branding?.name && cleanTenantSlug && (
-                  <div className="px-3 flex items-center gap-2 text-[11px] font-semibold text-primary">
-                    <span className="w-1.5 h-1.5 rounded-full bg-primary shrink-0" />
-                    <span className="truncate">{branding.name}</span>
-                  </div>
-                )}
-              </div>
-            )}
-
             {/* Phone / Username */}
             <div className="flex flex-col gap-1.5">
               <label

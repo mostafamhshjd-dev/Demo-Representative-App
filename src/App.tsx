@@ -102,13 +102,11 @@ export default function App() {
   });
 
   const [tenantSlug, setTenantSlug] = useState<string>(() => BOOT_TENANT_STATE.tenantSlug);
-  const [tenantFromUrl, setTenantFromUrl] = useState<boolean>(() => BOOT_TENANT_STATE.fromUrl);
   const [tenantBranding, setTenantBranding] = useState<TenantBranding | null>(() =>
     BOOT_TENANT_STATE.tenantSlug
       ? getStoredTenantBranding(BOOT_TENANT_STATE.tenantSlug)
       : null
   );
-  const [brandingLoading, setBrandingLoading] = useState<boolean>(false);
 
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => Boolean(getAuthToken()));
   const [courier, setCourier] = useState<CourierProfile>(() => getStoredCourier() || DEMO_COURIER);
@@ -269,7 +267,6 @@ export default function App() {
       setTenantBranding(cached);
     }
 
-    setBrandingLoading(true);
     try {
       const fresh = await fetchTenantBranding(clean);
       if (fresh) {
@@ -280,8 +277,6 @@ export default function App() {
       }
     } catch {
       // Keep cached branding or fallback gracefully to default logo/name
-    } finally {
-      setBrandingLoading(false);
     }
   }, []);
 
@@ -290,7 +285,6 @@ export default function App() {
     const handlePopState = () => {
       const state = initTenantFromUrl();
       setTenantSlug(state.tenantSlug);
-      setTenantFromUrl(state.fromUrl);
       if (state.switched) {
         resetInMemoryTenantSession();
         setIsAuthenticated(false);
@@ -315,7 +309,7 @@ export default function App() {
     void lookupTenantBranding(tenantSlug);
   }, [tenantSlug, lookupTenantBranding]);
 
-  // Dynamically sync document.title, favicon, apple-touch-icon & manifest.php for White-Label PWA
+  // Dynamically sync document.title, favicon, apple-touch-icon & verified JSON Blob manifest for White-Label PWA
   useEffect(() => {
     const cleanSlug = sanitizeTenantSlug(tenantSlug);
     const brandName =
@@ -323,7 +317,6 @@ export default function App() {
       tenantBranding?.name ||
       'WebStack Courier';
     const iconHref = tenantBranding?.logoUrl || './webstack-logo.png';
-    const manifestHref = getTenantManifestUrl(cleanSlug);
 
     document.title = brandName;
 
@@ -346,7 +339,100 @@ export default function App() {
       manifestLink.setAttribute('rel', 'manifest');
       document.head.appendChild(manifestLink);
     }
-    manifestLink.setAttribute('href', manifestHref);
+
+    if (!cleanSlug) {
+      manifestLink.setAttribute('href', './manifest.json');
+      return;
+    }
+
+    let cancelled = false;
+    let activeBlobUrl: string | null = null;
+    const targetManifestUrl = getTenantManifestUrl(cleanSlug);
+
+    const verifyAndApplyManifest = async () => {
+      try {
+        const res = await fetch(targetManifestUrl, {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: {
+            Accept: 'application/json, application/manifest+json',
+            'X-Tenant-Slug': cleanSlug,
+          },
+        });
+        if (cancelled || !res.ok) {
+          if (!cancelled) manifestLink?.setAttribute('href', './manifest.json');
+          return;
+        }
+
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        const rawText = await res.text();
+        const trimmed = rawText.trim();
+        if (
+          !contentType.includes('json') ||
+          !trimmed ||
+          trimmed.startsWith('<')
+        ) {
+          if (!cancelled) manifestLink?.setAttribute('href', './manifest.json');
+          return;
+        }
+
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          if (!cancelled) manifestLink?.setAttribute('href', './manifest.json');
+          return;
+        }
+
+        // Resolve relative start_url, scope, and icon URLs so Blob URL manifest resolves cleanly
+        const baseHref = window.location.href;
+        if (typeof parsed.start_url === 'string' && parsed.start_url.trim()) {
+          try {
+            parsed.start_url = new URL(parsed.start_url, baseHref).href;
+          } catch {
+            // keep original
+          }
+        }
+        if (typeof parsed.scope === 'string' && parsed.scope.trim()) {
+          try {
+            parsed.scope = new URL(parsed.scope, baseHref).href;
+          } catch {
+            // keep original
+          }
+        }
+        if (Array.isArray(parsed.icons)) {
+          parsed.icons = parsed.icons.map((icon) => {
+            if (icon && typeof icon === 'object' && typeof (icon as { src?: unknown }).src === 'string') {
+              const iconObj = icon as { src: string };
+              try {
+                return { ...iconObj, src: new URL(iconObj.src, baseHref).href };
+              } catch {
+                return iconObj;
+              }
+            }
+            return icon;
+          });
+        }
+
+        if (cancelled) return;
+        const blob = new Blob([JSON.stringify(parsed)], {
+          type: 'application/manifest+json',
+        });
+        activeBlobUrl = URL.createObjectURL(blob);
+        manifestLink?.setAttribute('href', activeBlobUrl);
+      } catch {
+        if (!cancelled) {
+          manifestLink?.setAttribute('href', './manifest.json');
+        }
+      }
+    };
+
+    void verifyAndApplyManifest();
+
+    return () => {
+      cancelled = true;
+      if (activeBlobUrl) {
+        URL.revokeObjectURL(activeBlobUrl);
+      }
+    };
   }, [tenantSlug, tenantBranding, lang]);
 
   // Register global 401 handler -> clears token and returns to Login
@@ -1308,21 +1394,9 @@ export default function App() {
         <ToastBanner toast={toast} />
         <LoginScreen
           lang={lang}
-          initialTenantSlug={tenantSlug}
-          tenantFromUrl={tenantFromUrl}
+          tenantSlug={tenantSlug}
           branding={tenantBranding}
-          brandingLoading={brandingLoading}
           onToggleLanguage={setLang}
-          onTenantSlugChange={(slug) => {
-            const clean = sanitizeTenantSlug(slug);
-            setTenantSlug(clean);
-            if (!clean) {
-              setTenantBranding(null);
-            } else {
-              setTenantBranding(getStoredTenantBranding(clean));
-            }
-          }}
-          onLookupTenantBranding={lookupTenantBranding}
           onLoginSubmit={handleLoginSubmit}
         />
       </>

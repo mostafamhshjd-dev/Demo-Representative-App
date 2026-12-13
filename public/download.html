@@ -497,7 +497,44 @@
 
         var manifestEl = document.getElementById('manifest-link');
         if (manifestEl) {
-          manifestEl.setAttribute('href', '/api/v1/tenant/manifest.php?c=' + encodedSlug + '&app=courier');
+          fetch('/api/v1/tenant/manifest.php?c=' + encodedSlug + '&app=courier&_t=' + Date.now(), {
+            credentials: 'include',
+            cache: 'no-store',
+            headers: {
+              Accept: 'application/json, application/manifest+json',
+              'X-Tenant-Slug': slug,
+            },
+          })
+            .then(function (res) {
+              var ct = (res.headers.get('content-type') || '').toLowerCase();
+              if (!res.ok || ct.indexOf('json') === -1) return null;
+              return res.text();
+            })
+            .then(function (txt) {
+              if (!txt || txt.trim().charAt(0) === '<') return;
+              var parsed = JSON.parse(txt);
+              if (!parsed || typeof parsed !== 'object') return;
+              var baseHref = window.location.href;
+              if (typeof parsed.start_url === 'string' && parsed.start_url.trim()) {
+                try { parsed.start_url = new URL(parsed.start_url, baseHref).href; } catch (e) {}
+              }
+              if (typeof parsed.scope === 'string' && parsed.scope.trim()) {
+                try { parsed.scope = new URL(parsed.scope, baseHref).href; } catch (e) {}
+              }
+              if (Array.isArray(parsed.icons)) {
+                parsed.icons = parsed.icons.map(function (ic) {
+                  if (ic && typeof ic.src === 'string') {
+                    try { return Object.assign({}, ic, { src: new URL(ic.src, baseHref).href }); } catch (e) {}
+                  }
+                  return ic;
+                });
+              }
+              var blob = new Blob([JSON.stringify(parsed)], { type: 'application/manifest+json' });
+              manifestEl.setAttribute('href', URL.createObjectURL(blob));
+            })
+            .catch(function () {
+              manifestEl.setAttribute('href', './manifest.json');
+            });
         }
 
         var pillEl = document.getElementById('tenant-code-pill');

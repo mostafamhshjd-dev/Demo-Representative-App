@@ -8,7 +8,7 @@ export const API_BASE_URL = (
 ).replace(/\/+$/, '');
 
 export const DEFAULT_TENANT_SLUG = sanitizeTenantSlug(
-  import.meta.env.VITE_TENANT_SLUG || ''
+  import.meta.env.VITE_DEFAULT_TENANT_SLUG || import.meta.env.VITE_TENANT_SLUG || ''
 );
 
 export const STORAGE_KEYS = {

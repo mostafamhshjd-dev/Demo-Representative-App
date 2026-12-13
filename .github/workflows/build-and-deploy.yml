@@ -195,6 +195,7 @@ jobs:
       - name: Build Web Bundle (Vite)
         env:
           VITE_API_BASE_URL: ${{ steps.whitelabel.outputs.api_base_url }}
+          VITE_DEFAULT_TENANT_SLUG: ${{ steps.whitelabel.outputs.tenant_slug }}
           VITE_TENANT_SLUG: ${{ steps.whitelabel.outputs.tenant_slug }}
         run: npm run build
 
