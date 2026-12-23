@@ -312,10 +312,9 @@ export default function App() {
     void lookupTenantBranding(tenantSlug);
   }, [tenantSlug, lookupTenantBranding]);
 
-  // Dynamically sync document.title, favicon, apple-touch-icon & verified JSON Blob manifest for White-Label PWA
+  // Dynamically sync document.title, favicon, apple-touch-icon & verified manifest URL for White-Label PWA
   useEffect(() => {
     let cancelled = false;
-    let activeBlobUrl: string | null = null;
 
     try {
       const cleanSlug = sanitizeTenantSlug(tenantSlug);
@@ -392,45 +391,8 @@ export default function App() {
               return;
             }
 
-            const baseHref = typeof window !== 'undefined' ? window.location.href : '';
-            if (baseHref) {
-              if (typeof parsed.start_url === 'string' && parsed.start_url.trim()) {
-                try {
-                  parsed.start_url = new URL(parsed.start_url, baseHref).href;
-                } catch {
-                  // keep original
-                }
-              }
-              if (typeof parsed.scope === 'string' && parsed.scope.trim()) {
-                try {
-                  parsed.scope = new URL(parsed.scope, baseHref).href;
-                } catch {
-                  // keep original
-                }
-              }
-              if (Array.isArray(parsed.icons)) {
-                parsed.icons = parsed.icons.map((icon) => {
-                  if (icon && typeof icon === 'object' && typeof (icon as { src?: unknown }).src === 'string') {
-                    const iconObj = icon as { src: string };
-                    try {
-                      return { ...iconObj, src: new URL(iconObj.src, baseHref).href };
-                    } catch {
-                      return iconObj;
-                    }
-                  }
-                  return icon;
-                });
-              }
-            }
-
             if (cancelled) return;
-            if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-              const blob = new Blob([JSON.stringify(parsed)], {
-                type: 'application/manifest+json',
-              });
-              activeBlobUrl = URL.createObjectURL(blob);
-              manifestLink?.setAttribute('href', activeBlobUrl);
-            }
+            manifestLink?.setAttribute('href', targetManifestUrl);
           } catch {
             try {
               if (!cancelled) {
@@ -450,13 +412,6 @@ export default function App() {
 
     return () => {
       cancelled = true;
-      try {
-        if (activeBlobUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
-          URL.revokeObjectURL(activeBlobUrl);
-        }
-      } catch {
-        // ignore
-      }
     };
   }, [tenantSlug, tenantBranding, lang]);
 

@@ -21,7 +21,7 @@ on:
         type: string
         default: ''
       api_base_url:
-        description: 'API Base URL (e.g. https://domain.com/api/v1) for standalone build'
+        description: 'API Base URL (e.g. https://shipping-system.codix.uk/api/v1) for standalone build'
         required: false
         type: string
         default: ''
@@ -50,7 +50,7 @@ jobs:
       - name: Install npm dependencies
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
-      - name: Build web bundle for Staging
+      - name: Build web bundle for Production
         env:
           VITE_BASE_PATH: '/courier-app/'
         run: npm run build
@@ -72,11 +72,12 @@ jobs:
           ls -la dist/assets/
           cat dist/index.html
 
-      - name: Upload dist/ to /courier-app/ via LFTP
+      - name: Upload dist/ to /shipping-system.codix.uk/htdocs/courier-app/ via LFTP
         env:
           FTP_SERVER: ${{ secrets.FTP_SERVER }}
           FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
           FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          FTP_DEST_DIR: '/shipping-system.codix.uk/htdocs/courier-app/'
         run: |
           if [ -z "$FTP_SERVER" ] || [ -z "$FTP_USERNAME" ] || [ -z "$FTP_PASSWORD" ]; then
             echo "ERROR: Missing FTP_SERVER, FTP_USERNAME, or FTP_PASSWORD GitHub secret."
@@ -85,79 +86,43 @@ jobs:
 
           sudo apt-get update && sudo apt-get install -y lftp
 
-          ROOT_LIST=$(lftp -u "$FTP_USERNAME,$FTP_PASSWORD" "$FTP_SERVER" -e "
-            set cmd:fail-exit yes;
-            set ftp:ssl-allow no;
-            set ftp:passive-mode yes;
-            set net:connection-limit 1;
-            set net:timeout 30;
-            set net:max-retries 5;
-            set net:reconnect-interval-base 5;
-            cls -1 /;
-            bye;
-          ")
+          TARGET_DIR="${FTP_DEST_DIR:-/shipping-system.codix.uk/htdocs/courier-app/}"
+          case "$TARGET_DIR" in
+            /*) ;;
+            *) TARGET_DIR="/${TARGET_DIR}" ;;
+          esac
+          case "$TARGET_DIR" in
+            */) ;;
+            *) TARGET_DIR="${TARGET_DIR}/" ;;
+          esac
 
-          echo "FTP root entries:"
-          echo "$ROOT_LIST"
-
-          BASE_HTDOCS="/htdocs/"
-          for ENTRY in $ROOT_LIST; do
-            CLEAN=$(echo "$ENTRY" | sed 's:^/*::; s:/*$::')
-            case "$CLEAN" in
-              *fwh.is|*codix.uk|*.infinityfreeapp.com|*.epizy.com|*.rf.gd|*.free.nf|*.great-site.net)
-                BASE_HTDOCS="/${CLEAN}/htdocs/"
-                break
-                ;;
-            esac
-          done
-
-          if [ "$BASE_HTDOCS" = "/htdocs/" ]; then
-            HAS_ROOT_HTDOCS=$(echo "$ROOT_LIST" | grep -E '^/?htdocs/?$' || true)
-            if [ -z "$HAS_ROOT_HTDOCS" ]; then
-              for ENTRY in $ROOT_LIST; do
-                CLEAN=$(echo "$ENTRY" | sed 's:^/*::; s:/*$::')
-                if [ -n "$CLEAN" ] && [ "$CLEAN" != "." ] && [ "$CLEAN" != ".." ]; then
-                  PROBE=$(lftp -u "$FTP_USERNAME,$FTP_PASSWORD" "$FTP_SERVER" -e "
-                    set cmd:fail-exit no;
-                    set ftp:ssl-allow no;
-                    set ftp:passive-mode yes;
-                    set net:connection-limit 1;
-                    cls -1 /${CLEAN}/htdocs/;
-                    bye;
-                  " 2>/dev/null || true)
-                  if [ -n "$PROBE" ]; then
-                    BASE_HTDOCS="/${CLEAN}/htdocs/"
-                    break
-                  fi
-                fi
-              done
-            fi
-          fi
-
-          TARGET_DIR="${BASE_HTDOCS}courier-app/"
-          echo "Deploying dist/ contents directly to $TARGET_DIR"
+          echo "Deploying dist/ contents and .htaccess directly to $TARGET_DIR"
 
           lftp -u "$FTP_USERNAME,$FTP_PASSWORD" "$FTP_SERVER" -e "
             set cmd:fail-exit no;
-            set ftp:ssl-allow no;
             set ftp:passive-mode yes;
+            set ftp:ssl-allow no;
             set ftp:list-options -a;
             set net:connection-limit 1;
             set net:timeout 30;
             set net:max-retries 5;
             set net:reconnect-interval-base 5;
             mkdir -p $TARGET_DIR;
+            mkdir -p ${TARGET_DIR}assets;
+            cd ${TARGET_DIR}assets;
+            mrm *;
             lcd dist;
             cd $TARGET_DIR;
-            mirror -R --delete --overwrite --verbose=1 --no-perms --no-umask --parallel=1 . .;
+            mirror -R --overwrite --verbose=1 --no-perms --no-umask --parallel=1 . .;
+            put -O $TARGET_DIR .htaccess;
             bye;
           "
 
           echo "Verifying remote files inside $TARGET_DIR and ${TARGET_DIR}assets/..."
           REMOTE_ROOT=$(lftp -u "$FTP_USERNAME,$FTP_PASSWORD" "$FTP_SERVER" -e "
             set cmd:fail-exit no;
-            set ftp:ssl-allow no;
             set ftp:passive-mode yes;
+            set ftp:ssl-allow no;
             set ftp:list-options -a;
             set net:connection-limit 1;
             ls $TARGET_DIR;
@@ -167,21 +132,46 @@ jobs:
 
           REMOTE_ASSETS=$(lftp -u "$FTP_USERNAME,$FTP_PASSWORD" "$FTP_SERVER" -e "
             set cmd:fail-exit no;
-            set ftp:ssl-allow no;
             set ftp:passive-mode yes;
+            set ftp:ssl-allow no;
             set net:connection-limit 1;
             ls ${TARGET_DIR}assets/;
             bye;
           " | tr -d '\r')
           echo "$REMOTE_ASSETS"
 
-          if echo "$REMOTE_ROOT" | grep -q "index.html" && echo "$REMOTE_ROOT" | grep -q "assets" && [ -n "$REMOTE_ASSETS" ]; then
-            echo "Verified: index.html and assets/ exist in $TARGET_DIR"
-            exit 0
-          else
-            echo "ERROR: index.html or assets/ missing in $TARGET_DIR"
+          if ! echo "$REMOTE_ROOT" | grep -q "index.html"; then
+            echo "ERROR: index.html missing in $TARGET_DIR"
             exit 1
           fi
+
+          if ! echo "$REMOTE_ROOT" | grep -q "assets"; then
+            echo "ERROR: assets/ directory missing in $TARGET_DIR"
+            exit 1
+          fi
+
+          EXPECTED_ASSETS=$(grep -oE 'assets/[^"]+\.(js|css)' dist/index.html | sort -u | xargs -r -n1 basename)
+          if [ -z "$EXPECTED_ASSETS" ]; then
+            echo "ERROR: Could not extract JS/CSS asset filenames from dist/index.html"
+            exit 1
+          fi
+
+          MISSING=0
+          for FILE in $EXPECTED_ASSETS; do
+            if echo "$REMOTE_ASSETS" | grep -Fq "$FILE"; then
+              echo "Verified asset: $FILE"
+            else
+              echo "ERROR: Missing expected asset in ${TARGET_DIR}assets/: $FILE"
+              MISSING=1
+            fi
+          done
+
+          if [ "$MISSING" -ne 0 ]; then
+            exit 1
+          fi
+
+          echo "Verified: index.html and all matching JS/CSS assets exist in $TARGET_DIR"
+          exit 0
 
       - name: Upload Web dist/ Bundle Artifact
         if: always() && steps.verify_dist.outcome == 'success'

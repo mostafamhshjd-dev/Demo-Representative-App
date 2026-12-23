@@ -497,7 +497,8 @@
 
         var manifestEl = document.getElementById('manifest-link');
         if (manifestEl) {
-          fetch('/api/v1/tenant/manifest.php?c=' + encodedSlug + '&app=courier&_t=' + Date.now(), {
+          var manifestUrl = '/api/v1/tenant/manifest.php?c=' + encodedSlug + '&app=courier';
+          fetch(manifestUrl + '&_t=' + Date.now(), {
             credentials: 'include',
             cache: 'no-store',
             headers: {
@@ -511,26 +512,16 @@
               return res.text();
             })
             .then(function (txt) {
-              if (!txt || txt.trim().charAt(0) === '<') return;
+              if (!txt || txt.trim().charAt(0) === '<') {
+                manifestEl.setAttribute('href', './manifest.json');
+                return;
+              }
               var parsed = JSON.parse(txt);
-              if (!parsed || typeof parsed !== 'object') return;
-              var baseHref = window.location.href;
-              if (typeof parsed.start_url === 'string' && parsed.start_url.trim()) {
-                try { parsed.start_url = new URL(parsed.start_url, baseHref).href; } catch (e) {}
+              if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                manifestEl.setAttribute('href', './manifest.json');
+                return;
               }
-              if (typeof parsed.scope === 'string' && parsed.scope.trim()) {
-                try { parsed.scope = new URL(parsed.scope, baseHref).href; } catch (e) {}
-              }
-              if (Array.isArray(parsed.icons)) {
-                parsed.icons = parsed.icons.map(function (ic) {
-                  if (ic && typeof ic.src === 'string') {
-                    try { return Object.assign({}, ic, { src: new URL(ic.src, baseHref).href }); } catch (e) {}
-                  }
-                  return ic;
-                });
-              }
-              var blob = new Blob([JSON.stringify(parsed)], { type: 'application/manifest+json' });
-              manifestEl.setAttribute('href', URL.createObjectURL(blob));
+              manifestEl.setAttribute('href', manifestUrl);
             })
             .catch(function () {
               manifestEl.setAttribute('href', './manifest.json');

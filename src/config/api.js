@@ -3,6 +3,8 @@
 // مدة التحديث التلقائي للبيانات والمهام بالثواني — غيّر الرقم إلى 15 عند النقل إلى VPS
 export const COURIER_POLL_SECONDS = 60;
 
+export const DEFAULT_DOMAIN = 'https://shipping-system.codix.uk';
+
 export const API_BASE_URL = (
   import.meta.env.VITE_API_BASE_URL || '/api/v1'
 ).replace(/\/+$/, '');
