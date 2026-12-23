@@ -4,7 +4,7 @@ import tailwindcss from '@tailwindcss/vite';
 
 const rawBase = (process.env.VITE_BASE_PATH || '').trim();
 const basePath = !rawBase
-  ? './'
+  ? '/courier-app/'
   : rawBase === './' || rawBase === '.'
     ? './'
     : `/${rawBase.replace(/^\/+|\/+$/g, '')}/`;

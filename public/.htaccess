@@ -2,6 +2,8 @@
 <IfModule mod_mime.c>
   AddType application/javascript .js .mjs
   AddType text/css .css
+  AddType application/json .json
+  AddType image/svg+xml .svg
   AddType application/vnd.android.package-archive .apk
   AddType application/manifest+json .webmanifest
 </IfModule>
@@ -13,6 +15,10 @@
   # Pass existing files (including assets/*.js and assets/*.css) and directories directly
   RewriteCond %{REQUEST_FILENAME} -f [OR]
   RewriteCond %{REQUEST_FILENAME} -d
+  RewriteRule ^ - [L]
+
+  # Never rewrite missing static files inside assets/ to index.html
+  RewriteCond %{REQUEST_URI} (^|/)assets/ [NC]
   RewriteRule ^ - [L]
 
   # Never intercept API routes or PHP scripts

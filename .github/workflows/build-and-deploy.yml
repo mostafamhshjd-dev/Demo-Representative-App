@@ -34,6 +34,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: infinityfree-deploy-courier-app
+  cancel-in-progress: false
+
 jobs:
   deploy-web:
     runs-on: ubuntu-latest
@@ -98,44 +102,63 @@ jobs:
 
           echo "Deploying dist/ contents and .htaccess directly to $TARGET_DIR"
 
+          LFTP_OPTS="set cmd:fail-exit yes; set ftp:ssl-allow no; set ftp:passive-mode yes; set net:connection-limit 1; set net:timeout 30; set net:max-retries 5; set net:reconnect-interval-base 5; set net:reconnect-interval-multiplier 1;"
+
+          # Session 1: Ensure target directories exist
           lftp -u "$FTP_USERNAME,$FTP_PASSWORD" "$FTP_SERVER" -e "
-            set cmd:fail-exit no;
-            set ftp:passive-mode yes;
-            set ftp:ssl-allow no;
+            $LFTP_OPTS
+            mkdir -p -f $TARGET_DIR;
+            mkdir -p -f ${TARGET_DIR}assets;
+            bye;
+          "
+          sleep 3
+
+          # Session 2: List existing old files inside assets/ only
+          OLD_ASSETS=$(lftp -u "$FTP_USERNAME,$FTP_PASSWORD" "$FTP_SERVER" -e "
+            $LFTP_OPTS
+            cls -1a ${TARGET_DIR}assets/;
+            bye;
+          " | tr -d '\r' || true)
+          sleep 3
+
+          DELETE_CMDS=""
+          while IFS= read -r OLD_FILE; do
+            [ -z "$OLD_FILE" ] && continue
+            SAFE_BASE=$(basename "$OLD_FILE")
+            if [ -n "$SAFE_BASE" ] && [ "$SAFE_BASE" != "." ] && [ "$SAFE_BASE" != ".." ] && [ "$SAFE_BASE" != "assets" ]; then
+              DELETE_CMDS="${DELETE_CMDS}rm -f ${TARGET_DIR}assets/${SAFE_BASE}; "
+            fi
+          done <<< "$OLD_ASSETS"
+
+          # Session 3: Delete old files inside assets/ only, then upload ./dist/ and .htaccess
+          lftp -u "$FTP_USERNAME,$FTP_PASSWORD" "$FTP_SERVER" -e "
+            $LFTP_OPTS
             set ftp:list-options -a;
-            set net:connection-limit 1;
-            set net:timeout 30;
-            set net:max-retries 5;
-            set net:reconnect-interval-base 5;
-            mkdir -p $TARGET_DIR;
-            mkdir -p ${TARGET_DIR}assets;
-            cd ${TARGET_DIR}assets;
-            mrm *;
+            ${DELETE_CMDS}
             lcd dist;
             cd $TARGET_DIR;
             mirror -R --overwrite --verbose=1 --no-perms --no-umask --parallel=1 . .;
             put -O $TARGET_DIR .htaccess;
             bye;
           "
+          sleep 3
 
           echo "Verifying remote files inside $TARGET_DIR and ${TARGET_DIR}assets/..."
+
+          # Session 4: Verify target root directory
           REMOTE_ROOT=$(lftp -u "$FTP_USERNAME,$FTP_PASSWORD" "$FTP_SERVER" -e "
-            set cmd:fail-exit no;
-            set ftp:passive-mode yes;
-            set ftp:ssl-allow no;
+            $LFTP_OPTS
             set ftp:list-options -a;
-            set net:connection-limit 1;
-            ls $TARGET_DIR;
+            cls -1a $TARGET_DIR;
             bye;
           " | tr -d '\r')
           echo "$REMOTE_ROOT"
+          sleep 3
 
+          # Session 5: Verify target assets/ directory
           REMOTE_ASSETS=$(lftp -u "$FTP_USERNAME,$FTP_PASSWORD" "$FTP_SERVER" -e "
-            set cmd:fail-exit no;
-            set ftp:passive-mode yes;
-            set ftp:ssl-allow no;
-            set net:connection-limit 1;
-            ls ${TARGET_DIR}assets/;
+            $LFTP_OPTS
+            cls -1a ${TARGET_DIR}assets/;
             bye;
           " | tr -d '\r')
           echo "$REMOTE_ASSETS"
@@ -268,6 +291,7 @@ jobs:
 
       - name: Build Web Bundle (Vite)
         env:
+          VITE_BASE_PATH: './'
           VITE_API_BASE_URL: ${{ steps.whitelabel.outputs.api_base_url }}
           VITE_DEFAULT_TENANT_SLUG: ${{ steps.whitelabel.outputs.tenant_slug }}
           VITE_TENANT_SLUG: ${{ steps.whitelabel.outputs.tenant_slug }}
