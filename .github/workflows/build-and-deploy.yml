@@ -15,8 +15,18 @@ on:
         required: false
         type: string
         default: ''
+      icon_url:
+        description: 'HTTPS URL to company square icon/logo (512x512 PNG/JPG)'
+        required: false
+        type: string
+        default: ''
       logo_url:
-        description: 'HTTPS URL to company square logo (PNG/JPG)'
+        description: 'Legacy alias for icon_url (HTTPS URL to company square logo)'
+        required: false
+        type: string
+        default: ''
+      package_id:
+        description: 'Full Android applicationId (e.g. com.company.courier) — optional'
         required: false
         type: string
         default: ''
@@ -26,7 +36,7 @@ on:
         type: string
         default: ''
       app_id_suffix:
-        description: 'Android applicationId suffix (e.g. express_cairo)'
+        description: 'Android applicationId suffix (e.g. express_cairo) — fallback when package_id is empty'
         required: false
         type: string
         default: ''
@@ -228,7 +238,8 @@ jobs:
         env:
           INPUT_TENANT_SLUG: ${{ github.event.inputs.tenant_slug }}
           INPUT_APP_NAME: ${{ github.event.inputs.app_name }}
-          INPUT_LOGO_URL: ${{ github.event.inputs.logo_url }}
+          INPUT_ICON_URL: ${{ github.event.inputs.icon_url || github.event.inputs.logo_url }}
+          INPUT_PACKAGE_ID: ${{ github.event.inputs.package_id }}
           INPUT_API_BASE_URL: ${{ github.event.inputs.api_base_url }}
           INPUT_APP_ID_SUFFIX: ${{ github.event.inputs.app_id_suffix }}
         run: |
@@ -239,6 +250,7 @@ jobs:
           const rawSlug = (process.env.INPUT_TENANT_SLUG || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
           const rawAppName = (process.env.INPUT_APP_NAME || '').trim();
           const rawApiBase = (process.env.INPUT_API_BASE_URL || '').trim().replace(/\/+$/, '');
+          const rawPackageId = (process.env.INPUT_PACKAGE_ID || '').trim().toLowerCase();
           const rawSuffixSource = (process.env.INPUT_APP_ID_SUFFIX || rawSlug || '').trim().toLowerCase();
 
           let sanitizedSuffix = rawSuffixSource.replace(/-/g, '_').replace(/[^a-z0-9_]/g, '');
@@ -253,7 +265,9 @@ jobs:
             config.appName = rawAppName;
           }
 
-          if (sanitizedSuffix) {
+          if (rawPackageId && /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/.test(rawPackageId)) {
+            config.appId = rawPackageId;
+          } else if (sanitizedSuffix) {
             config.appId = `uk.codix.webstack.courier.${sanitizedSuffix}`;
           }
 
@@ -281,11 +295,13 @@ jobs:
           fs.appendFileSync(outFile, `base_filename=${baseFileName}\n`);
           EOF
 
-      - name: Prepare White-Label Logos & 512x512 Play Store Icon
+      - name: Prepare White-Label Logos, Splash Screens & 512x512 Play Store Icon
         env:
           TENANT_SLUG: ${{ steps.whitelabel.outputs.tenant_slug }}
-          TENANT_LOGO_URL: ${{ github.event.inputs.logo_url }}
+          ICON_URL: ${{ github.event.inputs.icon_url || github.event.inputs.logo_url }}
+          TENANT_LOGO_URL: ${{ github.event.inputs.icon_url || github.event.inputs.logo_url }}
           APP_NAME: ${{ steps.whitelabel.outputs.app_name }}
+          PACKAGE_ID: ${{ steps.whitelabel.outputs.app_id }}
           APP_ID: ${{ steps.whitelabel.outputs.app_id }}
         run: node scripts/ensure-android-permissions.mjs --prepare-assets
 

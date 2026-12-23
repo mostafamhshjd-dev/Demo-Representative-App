@@ -9,6 +9,7 @@ import {
   getStoredTenantBranding,
   getTenantManifestUrl,
   initTenantFromUrl,
+  resolveTenantCapabilities,
   sanitizeTenantSlug,
   saveAuthSession,
   saveTenantBranding,
@@ -107,6 +108,9 @@ export default function App() {
       ? getStoredTenantBranding(BOOT_TENANT_STATE.tenantSlug)
       : null
   );
+  const [brandingLoading, setBrandingLoading] = useState<boolean>(() =>
+    Boolean(BOOT_TENANT_STATE.tenantSlug)
+  );
 
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => Boolean(getAuthToken()));
   const [courier, setCourier] = useState<CourierProfile>(() => {
@@ -182,6 +186,10 @@ export default function App() {
   const [refreshCooldown, setRefreshCooldown] = useState<boolean>(false);
   const soundEnabledRef = useRef<boolean>(soundEnabled);
   soundEnabledRef.current = soundEnabled;
+  const tenantBrandingRef = useRef<TenantBranding | null>(tenantBranding);
+  tenantBrandingRef.current = tenantBranding;
+  const courierRef = useRef<CourierProfile>(courier);
+  courierRef.current = courier;
 
   const notify = useCallback(
     (text: string, variant: 'success' | 'info' | 'error' = 'success') => {
@@ -262,6 +270,7 @@ export default function App() {
     const clean = sanitizeTenantSlug(rawSlug);
     if (!clean) {
       setTenantBranding(null);
+      setBrandingLoading(false);
       return;
     }
 
@@ -269,6 +278,7 @@ export default function App() {
     if (cached) {
       setTenantBranding(cached);
     }
+    setBrandingLoading(true);
 
     try {
       const fresh = await fetchTenantBranding(clean);
@@ -279,7 +289,9 @@ export default function App() {
         }
       }
     } catch {
-      // Keep cached branding or fallback gracefully to default logo/name
+      // Keep cached branding if available; never substitute WebStack for a specific ?c=CODE tenant
+    } finally {
+      setBrandingLoading(false);
     }
   }, []);
 
@@ -318,11 +330,13 @@ export default function App() {
 
     try {
       const cleanSlug = sanitizeTenantSlug(tenantSlug);
-      const brandName =
+      const hasTenant = Boolean(cleanSlug);
+      const resolvedBrandName =
         (lang === 'ar' ? tenantBranding?.nameAr : tenantBranding?.nameEn) ||
         tenantBranding?.name ||
-        'WebStack Courier';
-      const iconHref = tenantBranding?.logoUrl || './webstack-logo.png';
+        '';
+      const brandName = resolvedBrandName || (hasTenant ? (lang === 'ar' ? 'جاري التحميل...' : 'Loading...') : 'WebStack Courier');
+      const iconHref = tenantBranding?.logoUrl || (hasTenant ? '' : './webstack-logo.png');
 
       if (typeof document !== 'undefined') {
         document.title = brandName;
@@ -333,12 +347,14 @@ export default function App() {
         const appleTitle = document.querySelector('meta[name="apple-mobile-web-app-title"]');
         if (appleTitle) appleTitle.setAttribute('content', brandName);
 
-        const iconLink = document.querySelector('link[rel="icon"]');
-        if (iconLink) iconLink.setAttribute('href', iconHref);
+        if (iconHref) {
+          const iconLink = document.querySelector('link[rel="icon"]');
+          if (iconLink) iconLink.setAttribute('href', iconHref);
 
-        document.querySelectorAll('link[rel="apple-touch-icon"]').forEach((el) => {
-          el.setAttribute('href', iconHref);
-        });
+          document.querySelectorAll('link[rel="apple-touch-icon"]').forEach((el) => {
+            el.setAttribute('href', iconHref);
+          });
+        }
 
         let manifestLink = document.querySelector('link[rel="manifest"]');
         if (!manifestLink && document.head) {
@@ -463,6 +479,20 @@ export default function App() {
           }
         });
 
+        const definedParsedFlags = {
+          ...(parsed.branchMode !== undefined ? { branchMode: parsed.branchMode } : {}),
+          ...(parsed.isSingleBranch !== undefined ? { isSingleBranch: parsed.isSingleBranch } : {}),
+          ...(parsed.liveMapEnabled !== undefined ? { liveMapEnabled: parsed.liveMapEnabled } : {}),
+          ...(parsed.branchTransferEnabled !== undefined
+            ? { branchTransferEnabled: parsed.branchTransferEnabled }
+            : {}),
+        };
+        const effectiveBranchTransferEnabled = resolveTenantCapabilities(
+          { ...(tenantBrandingRef.current || { slug: '' }), ...definedParsedFlags },
+          { ...(courierRef.current || {}), ...definedParsedFlags }
+        ).branchTransferEnabled;
+        const alertableHandoffs = effectiveBranchTransferEnabled ? visibleHandoffs : [];
+
         // Detect newly assigned tasks after initial baseline load
         const incomingActive = parsed.tasks.filter(
           (item) =>
@@ -472,7 +502,7 @@ export default function App() {
         const allIncomingIds = [
           ...incomingActive.map((i) => i.id),
           ...parsed.merchantReturnBatches.map((b) => b.id),
-          ...visibleHandoffs.map((h) => h.id),
+          ...alertableHandoffs.map((h) => h.id),
         ];
 
         if (tasksBaselineReadyRef.current) {
@@ -507,7 +537,7 @@ export default function App() {
         knownTaskIdsRef.current = new Set([
           ...parsed.tasks.map((item) => item.id),
           ...parsed.merchantReturnBatches.map((b) => b.id),
-          ...visibleHandoffs.map((h) => h.id),
+          ...alertableHandoffs.map((h) => h.id),
         ]);
         setTasks(parsed.tasks);
         setMerchantReturnBatches(parsed.merchantReturnBatches);
@@ -531,10 +561,39 @@ export default function App() {
         }
 
         if (
+          parsed.branchMode !== undefined ||
+          parsed.isSingleBranch !== undefined ||
+          parsed.liveMapEnabled !== undefined ||
+          parsed.branchTransferEnabled !== undefined
+        ) {
+          const cleanSlug = sanitizeTenantSlug(tenantSlug);
+          setTenantBranding((prev) => {
+            const nextBranding: TenantBranding = {
+              ...(prev || { slug: cleanSlug, name: '' }),
+              slug: prev?.slug || cleanSlug,
+              ...(parsed.branchMode !== undefined ? { branchMode: parsed.branchMode } : {}),
+              ...(parsed.isSingleBranch !== undefined ? { isSingleBranch: parsed.isSingleBranch } : {}),
+              ...(parsed.liveMapEnabled !== undefined ? { liveMapEnabled: parsed.liveMapEnabled } : {}),
+              ...(parsed.branchTransferEnabled !== undefined
+                ? { branchTransferEnabled: parsed.branchTransferEnabled }
+                : {}),
+            };
+            if (cleanSlug) {
+              saveTenantBranding(cleanSlug, nextBranding);
+            }
+            return nextBranding;
+          });
+        }
+
+        if (
           parsed.completedToday !== undefined ||
           parsed.totalToday !== undefined ||
           parsed.branchName ||
-          parsed.currencySymbol
+          parsed.currencySymbol ||
+          parsed.branchMode !== undefined ||
+          parsed.isSingleBranch !== undefined ||
+          parsed.liveMapEnabled !== undefined ||
+          parsed.branchTransferEnabled !== undefined
         ) {
           setCourier((prev) => {
             const nextCourier: CourierProfile = {
@@ -543,10 +602,20 @@ export default function App() {
               totalToday: parsed.totalToday ?? prev.totalToday,
               branch: parsed.branchName || prev.branch,
               currencySymbol: parsed.currencySymbol || prev.currencySymbol,
+              ...(parsed.branchMode !== undefined ? { branchMode: parsed.branchMode } : {}),
+              ...(parsed.isSingleBranch !== undefined ? { isSingleBranch: parsed.isSingleBranch } : {}),
+              ...(parsed.liveMapEnabled !== undefined ? { liveMapEnabled: parsed.liveMapEnabled } : {}),
+              ...(parsed.branchTransferEnabled !== undefined
+                ? { branchTransferEnabled: parsed.branchTransferEnabled }
+                : {}),
             };
             if (
               (parsed.branchName && parsed.branchName !== prev.branch) ||
-              (parsed.currencySymbol && parsed.currencySymbol !== prev.currencySymbol)
+              (parsed.currencySymbol && parsed.currencySymbol !== prev.currencySymbol) ||
+              parsed.branchMode !== prev.branchMode ||
+              parsed.isSingleBranch !== prev.isSingleBranch ||
+              parsed.liveMapEnabled !== prev.liveMapEnabled ||
+              parsed.branchTransferEnabled !== prev.branchTransferEnabled
             ) {
               saveAuthSession(getAuthToken(), nextCourier, false);
             }
@@ -806,10 +875,21 @@ export default function App() {
     setTenantSlug(finalSlug);
 
     if (responseBranding && finalSlug) {
-      const savedBranding = saveTenantBranding(finalSlug, responseBranding);
-      if (savedBranding) {
-        setTenantBranding(savedBranding);
-      }
+      setTenantBranding((prev) => {
+        const merged = {
+          ...(prev || {}),
+          ...responseBranding,
+          slug: finalSlug,
+          name: responseBranding.name || prev?.name || '',
+          nameAr: responseBranding.nameAr || prev?.nameAr,
+          nameEn: responseBranding.nameEn || prev?.nameEn,
+          logoUrl: responseBranding.logoUrl || prev?.logoUrl,
+          apkUrl: responseBranding.apkUrl || prev?.apkUrl,
+          supportPhone: responseBranding.supportPhone || prev?.supportPhone,
+          currencySymbol: responseBranding.currencySymbol || prev?.currencySymbol,
+        };
+        return saveTenantBranding(finalSlug, merged) || merged;
+      });
     } else if (finalSlug) {
       void lookupTenantBranding(finalSlug);
     }
@@ -1148,8 +1228,22 @@ export default function App() {
     }
   };
 
+  const tenantCaps = useMemo(
+    () => resolveTenantCapabilities(tenantBranding, courier),
+    [tenantBranding, courier]
+  );
+
+  // Redirect away from map tab automatically if live_map_enabled is false (e.g. 'single' mode)
+  useEffect(() => {
+    if (!tenantCaps.liveMapEnabled && activeTab === 'map') {
+      setActiveTab('tasks');
+      setFocusedMapTaskId(null);
+    }
+  }, [tenantCaps.liveMapEnabled, activeTab]);
+
   const handleOpenTaskOnMap = useCallback(
     (task: ShipmentTask) => {
+      if (!tenantCaps.liveMapEnabled) return;
       if (task.lat === null || task.lng === null) {
         notify(
           lang === 'ar'
@@ -1163,7 +1257,7 @@ export default function App() {
       setFocusedMapTaskId(task.id);
       setActiveTab('map');
     },
-    [lang, notify]
+    [lang, notify, tenantCaps.liveMapEnabled]
   );
 
   const handleConfirmTransferHandoff = async (handoff: TransferHandoff) => {
@@ -1266,6 +1360,7 @@ export default function App() {
 
   const handleOpenTransferOnMap = useCallback(
     (handoff: TransferHandoff) => {
+      if (!tenantCaps.liveMapEnabled || !tenantCaps.branchTransferEnabled) return;
       const hasCounterpartCoords =
         typeof handoff.counterpartLat === 'number' &&
         typeof handoff.counterpartLng === 'number' &&
@@ -1290,11 +1385,12 @@ export default function App() {
       setFocusedMapTaskId(handoff.id);
       setActiveTab('map');
     },
-    [lang, notify]
+    [lang, notify, tenantCaps.liveMapEnabled, tenantCaps.branchTransferEnabled]
   );
 
   const handleOpenMerchantReturnOnMap = useCallback(
     (batch: MerchantReturnBatch) => {
+      if (!tenantCaps.liveMapEnabled) return;
       if (batch.lat === null || batch.lng === null) {
         notify(
           lang === 'ar'
@@ -1308,7 +1404,7 @@ export default function App() {
       setFocusedMapTaskId(batch.id);
       setActiveTab('map');
     },
-    [lang, notify]
+    [lang, notify, tenantCaps.liveMapEnabled]
   );
 
   // Merge confirmed status_id = 5 pickup orders into Custody parcels automatically.
@@ -1376,6 +1472,7 @@ export default function App() {
           lang={lang}
           tenantSlug={tenantSlug}
           branding={tenantBranding}
+          brandingLoading={brandingLoading}
           onToggleLanguage={setLang}
           onLoginSubmit={handleLoginSubmit}
         />
@@ -1390,6 +1487,8 @@ export default function App() {
     tenantBranding?.currencySymbol ||
     t(lang, 'currency');
 
+  const visibleTransferHandoffs = tenantCaps.branchTransferEnabled ? transferHandoffs : [];
+
   const pendingTaskCount =
     tasks.filter(
       (item) =>
@@ -1397,7 +1496,7 @@ export default function App() {
         (item.category === 'pickup' || (item.status !== 'delivered' && item.statusId !== 8))
     ).length +
     merchantReturnBatches.length +
-    transferHandoffs.length;
+    visibleTransferHandoffs.length;
 
   const headerTitle = selectedShipment
     ? selectedShipment.category === 'pickup'
@@ -1405,7 +1504,7 @@ export default function App() {
       : t(lang, 'titleDetails')
     : activeTab === 'tasks'
       ? t(lang, 'titleTasks')
-      : activeTab === 'map'
+      : activeTab === 'map' && tenantCaps.liveMapEnabled
         ? t(lang, 'titleMap')
         : activeTab === 'custody'
           ? t(lang, 'titleCustody')
@@ -1419,6 +1518,8 @@ export default function App() {
         title={headerTitle}
         courier={courier}
         branding={tenantBranding}
+        tenantSlug={tenantSlug}
+        brandingLoading={brandingLoading}
         lang={lang}
         isOnline={isOnline}
         showBack={Boolean(selectedShipment)}
@@ -1437,6 +1538,7 @@ export default function App() {
               lang={lang}
               loading={detailsLoading}
               submitting={confirmingPickupId === selectedShipment.id}
+              liveMapEnabled={tenantCaps.liveMapEnabled}
               onOpenOnMap={handleOpenTaskOnMap}
               onConfirmPickup={handleConfirmPickup}
             />
@@ -1446,6 +1548,7 @@ export default function App() {
               currencySymbol={selectedShipment.currencySymbol || activeCurrencySymbol}
               lang={lang}
               loading={detailsLoading}
+              liveMapEnabled={tenantCaps.liveMapEnabled}
               onOpenOutcomeSheet={() => setOutcomeTarget(selectedShipment)}
             />
           )
@@ -1454,7 +1557,7 @@ export default function App() {
             courier={courier}
             tasks={tasks}
             merchantReturnBatches={merchantReturnBatches}
-            transferHandoffs={transferHandoffs}
+            transferHandoffs={visibleTransferHandoffs}
             cashCustody={effectiveCustody.totalCodCash}
             currencySymbol={activeCurrencySymbol}
             courierLocation={courierLocation}
@@ -1463,6 +1566,9 @@ export default function App() {
             refreshCooldown={refreshCooldown}
             deliveringMerchantBatchId={deliveringMerchantBatchId}
             confirmingHandoffId={confirmingHandoffId}
+            liveMapEnabled={tenantCaps.liveMapEnabled}
+            branchTransferEnabled={tenantCaps.branchTransferEnabled}
+            showBranchLabel={tenantCaps.showBranchLabel}
             lang={lang}
             onRefresh={() => handleManualRefresh('tasks')}
             onSelectShipment={handleOpenShipmentDetails}
@@ -1472,14 +1578,14 @@ export default function App() {
             onOpenMerchantReturnOnMap={handleOpenMerchantReturnOnMap}
             onDeliverMerchantReturnBatch={handleDeliverMerchantReturnBatch}
           />
-        ) : activeTab === 'map' ? (
+        ) : activeTab === 'map' && tenantCaps.liveMapEnabled ? (
           <SmartMapScreen
             tasks={tasks}
             merchantReturnBatches={merchantReturnBatches}
-            transferHandoffs={transferHandoffs}
-            branchTarget={branchTarget}
-            shouldReturnToBranch={shouldReturnToBranch}
-            nearBranchSuggestion={nearBranchSuggestion}
+            transferHandoffs={visibleTransferHandoffs}
+            branchTarget={tenantCaps.branchTransferEnabled ? branchTarget : null}
+            shouldReturnToBranch={tenantCaps.branchTransferEnabled ? shouldReturnToBranch : false}
+            nearBranchSuggestion={tenantCaps.branchTransferEnabled ? nearBranchSuggestion : false}
             currencySymbol={activeCurrencySymbol}
             courierLocation={courierLocation}
             loading={tasksLoading}
@@ -1508,6 +1614,7 @@ export default function App() {
           <ProfileScreen
             courier={courier}
             currencySymbol={activeCurrencySymbol}
+            showBranchLabel={tenantCaps.showBranchLabel}
             lang={lang}
             theme={theme}
             soundEnabled={soundEnabled}
@@ -1524,6 +1631,7 @@ export default function App() {
           activeTab={activeTab}
           lang={lang}
           pendingCount={pendingTaskCount}
+          liveMapEnabled={tenantCaps.liveMapEnabled}
           onChange={(tab) => {
             setSelectedShipment(null);
             setActiveTab(tab);

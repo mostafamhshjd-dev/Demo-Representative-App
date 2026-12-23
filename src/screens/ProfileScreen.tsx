@@ -32,6 +32,7 @@ import { DEMO_SETTLEMENTS } from '../data/previewData';
 interface ProfileScreenProps {
   courier: CourierProfile;
   currencySymbol?: string;
+  showBranchLabel?: boolean;
   lang: Language;
   theme: ThemeMode;
   soundEnabled: boolean;
@@ -44,6 +45,7 @@ interface ProfileScreenProps {
 export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   courier,
   currencySymbol,
+  showBranchLabel = true,
   lang,
   theme,
   soundEnabled,
@@ -129,18 +131,20 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
           </div>
         </div>
 
-        {/* Real Server Branch Strip */}
-        <div className="mt-4 flex items-center justify-between gap-2 bg-surface-container rounded-2xl px-3.5 py-2.5 text-xs text-on-surface-variant">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <MapPin className="w-4 h-4 text-primary shrink-0" />
-            <span className="truncate font-semibold text-on-surface">
-              {t(lang, 'branchLabel')}: {courier.branch?.trim() || t(lang, 'unassignedBranch')}
-            </span>
+        {/* Real Server Branch Strip (multi-branch mode only) */}
+        {showBranchLabel && (
+          <div className="mt-4 flex items-center justify-between gap-2 bg-surface-container rounded-2xl px-3.5 py-2.5 text-xs text-on-surface-variant">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <MapPin className="w-4 h-4 text-primary shrink-0" />
+              <span className="truncate font-semibold text-on-surface">
+                {t(lang, 'branchLabel')}: {courier.branch?.trim() || t(lang, 'unassignedBranch')}
+              </span>
+            </div>
+            {courier.zoneTag && courier.zoneTag !== 'النطاق A' && (
+              <span className="text-primary font-bold shrink-0">{courier.zoneTag}</span>
+            )}
           </div>
-          {courier.zoneTag && courier.zoneTag !== 'النطاق A' && (
-            <span className="text-primary font-bold shrink-0">{courier.zoneTag}</span>
-          )}
-        </div>
+        )}
       </section>
 
       {/* 2. Performance Telemetry Pods (Row of 3) */}

@@ -25,6 +25,7 @@ interface ShipmentDetailsScreenProps {
   lang: Language;
   loading?: boolean;
   confirmingPickup?: boolean;
+  liveMapEnabled?: boolean;
   onOpenOutcomeSheet: () => void;
   onConfirmPickup?: (shipment: ShipmentTask) => void;
 }
@@ -35,6 +36,7 @@ export const ShipmentDetailsScreen: React.FC<ShipmentDetailsScreenProps> = ({
   lang,
   loading,
   confirmingPickup = false,
+  liveMapEnabled = true,
   onOpenOutcomeSheet,
   onConfirmPickup,
 }) => {
@@ -184,7 +186,7 @@ export const ShipmentDetailsScreen: React.FC<ShipmentDetailsScreenProps> = ({
         )}
 
         {/* Quick Contact & Navigation Actions */}
-        <div className="grid grid-cols-3 gap-2 pt-1">
+        <div className={`grid ${liveMapEnabled ? 'grid-cols-3' : 'grid-cols-2'} gap-2 pt-1`}>
           <a
             href={`tel:${shipment.customerPhone}`}
             className="min-h-[46px] rounded-xl bg-surface-container-high hover:bg-surface-bright text-on-surface text-xs font-bold flex items-center justify-center gap-1.5 transition"
@@ -201,15 +203,17 @@ export const ShipmentDetailsScreen: React.FC<ShipmentDetailsScreenProps> = ({
             <MessageCircle className="w-4 h-4 text-primary" />
             <span>{t(lang, 'whatsapp')}</span>
           </a>
-          <a
-            href={mapsUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="min-h-[46px] rounded-xl bg-surface-container-highest hover:bg-surface-bright text-on-surface text-xs font-bold flex items-center justify-center gap-1.5 transition"
-          >
-            <Navigation className="w-4 h-4 text-primary" />
-            <span>{t(lang, 'navigate')}</span>
-          </a>
+          {liveMapEnabled && (
+            <a
+              href={mapsUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[46px] rounded-xl bg-surface-container-highest hover:bg-surface-bright text-on-surface text-xs font-bold flex items-center justify-center gap-1.5 transition"
+            >
+              <Navigation className="w-4 h-4 text-primary" />
+              <span>{t(lang, 'navigate')}</span>
+            </a>
+          )}
         </div>
       </section>
 

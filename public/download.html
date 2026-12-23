@@ -9,15 +9,39 @@
     <meta name="theme-color" content="#0F172A" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <title>تحميل تطبيق مندوب WebStack</title>
+    <title>تحميل التطبيق</title>
     <meta
       name="description"
-      content="الصفحة الرسمية لتحميل تطبيق مندوب التوصيل للأندرويد (APK) وتشغيله على الآيفون."
+      content="الصفحة الرسمية لتحميل تطبيق مندوب التوصيل للأندرويد وتثبيته مباشرة على الهاتف."
     />
     <link id="favicon-link" rel="icon" type="image/png" href="./webstack-logo.png" />
     <link id="apple-icon-180" rel="apple-touch-icon" sizes="180x180" href="./webstack-logo.png" />
     <link id="apple-icon-default" rel="apple-touch-icon" href="./webstack-logo.png" />
     <link id="manifest-link" rel="manifest" href="./manifest.json" />
+    <script>
+      (function () {
+        try {
+          var p = new URLSearchParams(window.location.search || '');
+          var raw = p.get('c') || '';
+          var slug = raw.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+          if (slug) {
+            window.__INITIAL_TENANT_SLUG = slug;
+            document.documentElement.classList.add('tenant-mode', 'tenant-loading');
+            document.title = 'تحميل التطبيق';
+            ['favicon-link', 'apple-icon-180', 'apple-icon-default'].forEach(function (id) {
+              var el = document.getElementById(id);
+              if (el) el.removeAttribute('href');
+            });
+            var m = document.getElementById('manifest-link');
+            if (m) m.removeAttribute('href');
+          } else {
+            document.title = 'تحميل تطبيق مندوب WebStack';
+          }
+        } catch (e) {
+          // ignore
+        }
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -63,6 +87,26 @@
         padding: 24px 16px 36px;
         position: relative;
         overflow-x: hidden;
+      }
+
+      @keyframes ws-shimmer {
+        0% {
+          background-position: 200% 0;
+        }
+        100% {
+          background-position: -200% 0;
+        }
+      }
+
+      .skeleton {
+        background: linear-gradient(
+          90deg,
+          rgba(148, 163, 184, 0.14) 25%,
+          rgba(148, 163, 184, 0.28) 50%,
+          rgba(148, 163, 184, 0.14) 75%
+        );
+        background-size: 200% 100%;
+        animation: ws-shimmer 1.3s ease-in-out infinite;
       }
 
       .glow-top {
@@ -131,12 +175,68 @@
         justify-content: center;
         box-shadow: 0 12px 28px rgba(16, 185, 129, 0.22);
         border: 3px solid rgba(16, 185, 129, 0.35);
+        position: relative;
+        overflow: hidden;
       }
 
       .logo-ring img {
         width: 100%;
         height: 100%;
         object-fit: contain;
+      }
+
+      .logo-fallback-icon {
+        display: none;
+        width: 40px;
+        height: 40px;
+        color: #475569;
+      }
+
+      .logo-skeleton {
+        display: none;
+        position: absolute;
+        inset: 0;
+        border-radius: 21px;
+      }
+
+      .title-skeleton {
+        display: none;
+        width: 196px;
+        height: 28px;
+        border-radius: 10px;
+        margin: 4px auto 6px;
+      }
+
+      html.tenant-loading .logo-ring {
+        background: rgba(30, 41, 59, 0.9);
+        border-color: rgba(148, 163, 184, 0.28);
+        box-shadow: none;
+      }
+
+      html.tenant-loading .logo-ring img,
+      html.tenant-loading .logo-fallback-icon,
+      html.tenant-loading #company-app-title,
+      html.tenant-loading #apk-download-btn,
+      html.tenant-loading #android-tip-box,
+      html.tenant-loading #download-footer {
+        display: none !important;
+      }
+
+      html.tenant-loading .logo-skeleton,
+      html.tenant-loading .title-skeleton {
+        display: block;
+      }
+
+      html.tenant-mode #apk-download-btn.no-tenant-apk {
+        display: none !important;
+      }
+
+      html.tenant-logo-missing .logo-ring img {
+        display: none;
+      }
+
+      html.tenant-logo-missing .logo-fallback-icon {
+        display: block;
       }
 
       h1 {
@@ -180,7 +280,8 @@
         direction: ltr;
       }
 
-      .btn-apk {
+      .btn-apk,
+      .btn-pwa-install {
         display: flex;
         align-items: center;
         justify-content: center;
@@ -189,21 +290,104 @@
         min-height: 58px;
         padding: 14px 20px;
         border-radius: 9999px;
+        border: none;
         background: var(--emerald);
         color: var(--on-emerald);
         text-decoration: none;
+        font-family: inherit;
         font-size: 1.05rem;
         font-weight: 800;
+        cursor: pointer;
         box-shadow: 0 10px 28px -4px rgba(16, 185, 129, 0.42);
         transition: transform 0.16s ease, background-color 0.16s ease;
       }
 
-      .btn-apk:hover {
+      .btn-apk:hover,
+      .btn-pwa-install:hover {
         background: var(--emerald-hover);
       }
 
-      .btn-apk:active {
+      .btn-apk:active,
+      .btn-pwa-install:active {
         transform: scale(0.98);
+      }
+
+      .btn-pwa-install {
+        display: none;
+      }
+
+      .btn-pwa-install.visible {
+        display: flex;
+      }
+
+      .btn-open-app-secondary {
+        display: none;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        width: 100%;
+        min-height: 48px;
+        margin-top: 10px;
+        padding: 10px 18px;
+        border-radius: 9999px;
+        background: var(--card-soft);
+        border: 1px solid rgba(148, 163, 184, 0.28);
+        color: var(--text);
+        text-decoration: none;
+        font-size: 0.92rem;
+        font-weight: 700;
+        transition: background-color 0.16s ease;
+      }
+
+      .btn-open-app-secondary.visible {
+        display: flex;
+      }
+
+      .btn-open-app-secondary:hover {
+        background: rgba(148, 163, 184, 0.12);
+      }
+
+      .pwa-status-note {
+        display: none;
+        margin-top: 14px;
+        background: var(--card-soft);
+        border: 1px solid rgba(16, 185, 129, 0.28);
+        border-radius: 16px;
+        padding: 12px 14px;
+        font-size: 0.83rem;
+        line-height: 1.65;
+        color: var(--muted);
+      }
+
+      .pwa-status-note.visible {
+        display: block;
+      }
+
+      .pwa-status-note strong {
+        color: var(--emerald);
+        font-weight: 700;
+      }
+
+      .pwa-guide-steps {
+        list-style: none;
+        padding: 0;
+        margin: 10px 0 0;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .pwa-guide-steps li {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        font-size: 0.82rem;
+        line-height: 1.55;
+        color: var(--muted);
+      }
+
+      .pwa-guide-steps strong {
+        color: var(--text);
       }
 
       .android-tip {
@@ -344,18 +528,42 @@
     <div class="glow-bottom" aria-hidden="true"></div>
 
     <main class="wrapper">
-      <!-- Android APK Direct Download Card -->
+      <!-- Primary Download / Instant Install Card -->
       <section class="hero-card">
         <div class="brand-header">
           <div class="logo-ring">
+            <div class="logo-skeleton skeleton" aria-hidden="true"></div>
             <img
               id="company-logo"
               src="./webstack-logo.png"
-              alt="شعار تطبيق المندوب"
-              onerror="this.onerror=null;this.src='./webstack-logo.png';"
+              alt="شعار التطبيق"
+              onerror="this.onerror=null;if(window.__INITIAL_TENANT_SLUG){document.documentElement.classList.add('tenant-logo-missing');}else{this.src='./webstack-logo.png';}"
             />
+            <svg
+              class="logo-fallback-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="4" y="2" width="16" height="20" rx="2" ry="2" />
+              <path d="M9 22v-4h6v4" />
+              <path d="M8 6h.01" />
+              <path d="M16 6h.01" />
+              <path d="M12 6h.01" />
+              <path d="M12 10h.01" />
+              <path d="M12 14h.01" />
+              <path d="M16 10h.01" />
+              <path d="M16 14h.01" />
+              <path d="M8 10h.01" />
+              <path d="M8 14h.01" />
+            </svg>
           </div>
           <div>
+            <div class="title-skeleton skeleton" aria-hidden="true"></div>
             <h1 id="company-app-title">تطبيق مندوب WebStack</h1>
             <div class="version-line">
               <span>إصدار التشغيل الرسمي</span>
@@ -366,6 +574,7 @@
           </div>
         </div>
 
+        <!-- Custom Company APK Button (shown for default non-tenant mode, OR for ?c=CODE ONLY when company's custom apk_url exists) -->
         <a
           id="apk-download-btn"
           class="btn-apk"
@@ -387,10 +596,65 @@
             <polyline points="7 10 12 15 17 10" />
             <line x1="12" y1="15" x2="12" y2="3" />
           </svg>
-          <span>تحميل تطبيق أندرويد (APK)</span>
+          <span id="apk-download-label">تحميل تطبيق أندرويد (APK)</span>
         </a>
 
-        <div class="android-tip">
+        <!-- Instant PWA Install Button (used for ?c=CODE when custom apk_url is not ready yet) -->
+        <button id="pwa-install-btn" class="btn-pwa-install" type="button">
+          <svg
+            width="22"
+            height="22"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.3"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 3v12" />
+            <polyline points="7 10 12 15 17 10" />
+            <path d="M5 21h14" />
+          </svg>
+          <span id="pwa-install-label">تثبيت التطبيق الفوري على الهاتف</span>
+        </button>
+
+        <a id="open-app-secondary" class="btn-open-app-secondary" href="./">
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+            <polyline points="15 3 21 3 21 9" />
+            <line x1="10" y1="14" x2="21" y2="3" />
+          </svg>
+          <span>فتح التطبيق مباشرة في المتصفح</span>
+        </a>
+
+        <div id="pwa-status-note" class="pwa-status-note">
+          <p style="margin:0;">
+            <strong>التثبيت الفوري باسم وشعار الشركة:</strong> اضغط على زر التثبيت أعلاه لإضافة التطبيق مباشرة إلى الشاشة الرئيسية بهوية شركتك الكاملة.
+          </p>
+          <ol id="pwa-manual-guide" class="pwa-guide-steps" style="display:none;">
+            <li>
+              <span class="step-num">1</span>
+              <span>على أندرويد (Chrome): افتح القائمة (<strong>⋮</strong>) ثم اختر <strong>تثبيت التطبيق</strong> أو <strong>إضافة إلى الشاشة الرئيسية</strong>.</span>
+            </li>
+            <li>
+              <span class="step-num">2</span>
+              <span>على آيفون (Safari): اضغط على <strong>المشاركة (Share)</strong> ثم <strong>إضافة إلى الشاشة الرئيسية (Add to Home Screen)</strong>.</span>
+            </li>
+          </ol>
+        </div>
+
+        <div id="android-tip-box" class="android-tip">
           <svg
             width="18"
             height="18"
@@ -484,17 +748,200 @@
         var params = new URLSearchParams(window.location.search || '');
         var rawSlug = params.get('c') || '';
         var slug = rawSlug.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+        var deferredInstallPrompt = null;
+
+        var pwaBtn = document.getElementById('pwa-install-btn');
+        var pwaLabel = document.getElementById('pwa-install-label');
+        var pwaNote = document.getElementById('pwa-status-note');
+        var pwaGuide = document.getElementById('pwa-manual-guide');
+        var openSecondary = document.getElementById('open-app-secondary');
+        var apkBtn = document.getElementById('apk-download-btn');
+        var androidTipBox = document.getElementById('android-tip-box');
+
+        window.addEventListener('beforeinstallprompt', function (e) {
+          e.preventDefault();
+          deferredInstallPrompt = e;
+          if (pwaLabel) {
+            pwaLabel.textContent = 'تثبيت التطبيق الآن';
+          }
+        });
+
+        window.addEventListener('appinstalled', function () {
+          deferredInstallPrompt = null;
+          if (pwaLabel) {
+            pwaLabel.textContent = 'تم تثبيت التطبيق بنجاح';
+          }
+          if (pwaGuide) {
+            pwaGuide.style.display = 'none';
+          }
+        });
+
+        if (pwaBtn) {
+          pwaBtn.addEventListener('click', function () {
+            if (deferredInstallPrompt && typeof deferredInstallPrompt.prompt === 'function') {
+              deferredInstallPrompt.prompt();
+              deferredInstallPrompt.userChoice
+                .then(function () {
+                  deferredInstallPrompt = null;
+                })
+                .catch(function () {
+                  deferredInstallPrompt = null;
+                });
+            } else {
+              if (pwaNote) pwaNote.classList.add('visible');
+              if (pwaGuide) pwaGuide.style.display = 'flex';
+            }
+          });
+        }
 
         if (!slug) {
           return;
         }
 
-        var encodedSlug = encodeURIComponent(slug);
-        var iosBtn = document.getElementById('ios-open-btn');
-        if (iosBtn) {
-          iosBtn.setAttribute('href', './?c=' + encodedSlug);
+        // Strict tenant white-label mode: never show or download the generic WebStack APK
+        if (apkBtn) {
+          apkBtn.removeAttribute('href');
+          apkBtn.removeAttribute('download');
+          apkBtn.classList.add('no-tenant-apk');
+        }
+        if (androidTipBox) {
+          androidTipBox.style.display = 'none';
         }
 
+        var encodedSlug = encodeURIComponent(slug);
+        var cacheKey = 'webstack_courier_branding_' + slug;
+        var appUrl = './?c=' + encodedSlug;
+
+        var iosBtn = document.getElementById('ios-open-btn');
+        if (iosBtn) {
+          iosBtn.setAttribute('href', appUrl);
+        }
+        if (openSecondary) {
+          openSecondary.setAttribute('href', appUrl);
+        }
+
+        var pillEl = document.getElementById('tenant-code-pill');
+        if (pillEl) {
+          pillEl.textContent = '#' + slug;
+          pillEl.style.display = 'inline-flex';
+        }
+
+        function resolveUrl(val) {
+          var s = String(val || '').trim();
+          if (!s) return '';
+          if (/^(https?:)?\/\//i.test(s) || /^data:/i.test(s)) return s;
+          if (s.charAt(0) === '/') return s;
+          return '/' + s.replace(/^\.?\//, '');
+        }
+
+        function showPwaFallbackMode() {
+          if (apkBtn) {
+            apkBtn.removeAttribute('href');
+            apkBtn.removeAttribute('download');
+            apkBtn.classList.add('no-tenant-apk');
+          }
+          if (androidTipBox) {
+            androidTipBox.style.display = 'none';
+          }
+          if (pwaBtn) {
+            pwaBtn.classList.add('visible');
+          }
+          if (openSecondary) {
+            openSecondary.classList.add('visible');
+          }
+          if (pwaNote) {
+            pwaNote.classList.add('visible');
+          }
+        }
+
+        function applyBranding(data) {
+          if (!data || typeof data !== 'object') return;
+          var name = String(data.name || data.nameAr || data.nameEn || '').trim();
+          var logoUrl = resolveUrl(data.logoUrl || '');
+          var apkUrl = resolveUrl(data.apkUrl || '');
+
+          if (name) {
+            var titleEl = document.getElementById('company-app-title');
+            if (titleEl) titleEl.textContent = name;
+            document.title = 'تحميل ' + name;
+            var footerEl = document.getElementById('download-footer');
+            if (footerEl) {
+              footerEl.textContent = name + ' · بوابة التوزيع والتوصيل الميداني';
+            }
+          }
+
+          if (logoUrl) {
+            document.documentElement.classList.remove('tenant-logo-missing');
+            var logoImg = document.getElementById('company-logo');
+            if (logoImg) {
+              logoImg.onerror = function () {
+                logoImg.onerror = null;
+                document.documentElement.classList.add('tenant-logo-missing');
+              };
+              logoImg.alt = name || 'شعار الشركة';
+              logoImg.src = logoUrl;
+            }
+            ['favicon-link', 'apple-icon-180', 'apple-icon-default'].forEach(function (id) {
+              var el = document.getElementById(id);
+              if (el) el.setAttribute('href', logoUrl);
+            });
+          } else {
+            document.documentElement.classList.add('tenant-logo-missing');
+          }
+
+          if (apkUrl) {
+            if (apkBtn) {
+              apkBtn.setAttribute('href', apkUrl);
+              apkBtn.setAttribute('download', slug + '-courier.apk');
+              apkBtn.classList.remove('no-tenant-apk');
+            }
+            if (androidTipBox) {
+              androidTipBox.style.display = 'flex';
+            }
+            if (pwaBtn) {
+              pwaBtn.classList.remove('visible');
+            }
+            if (openSecondary) {
+              openSecondary.classList.remove('visible');
+            }
+            if (pwaNote) {
+              pwaNote.classList.remove('visible');
+            }
+          } else {
+            showPwaFallbackMode();
+          }
+
+          document.documentElement.classList.remove('tenant-loading');
+        }
+
+        function readCachedBranding() {
+          try {
+            var raw = localStorage.getItem(cacheKey);
+            if (!raw) return null;
+            var parsed = JSON.parse(raw);
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+          } catch (e) {
+            return null;
+          }
+        }
+
+        function writeCachedBranding(patch) {
+          try {
+            var existing = readCachedBranding() || { slug: slug };
+            var merged = Object.assign({}, existing, patch, { slug: slug });
+            localStorage.setItem(cacheKey, JSON.stringify(merged));
+          } catch (e) {
+            // ignore storage errors
+          }
+        }
+
+        // Apply cached company branding immediately to avoid loading flicker on repeat visits
+        var cached = readCachedBranding();
+        if (cached && (cached.name || cached.logoUrl || cached.apkUrl)) {
+          applyBranding(cached);
+        }
+
+        // Dynamic manifest directly via HTTP URL (never blob:)
         var manifestEl = document.getElementById('manifest-link');
         if (manifestEl) {
           var manifestUrl = '/api/v1/tenant/manifest.php?c=' + encodedSlug + '&app=courier';
@@ -512,28 +959,17 @@
               return res.text();
             })
             .then(function (txt) {
-              if (!txt || txt.trim().charAt(0) === '<') {
-                manifestEl.setAttribute('href', './manifest.json');
-                return;
-              }
+              if (!txt || txt.trim().charAt(0) === '<') return;
               var parsed = JSON.parse(txt);
-              if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-                manifestEl.setAttribute('href', './manifest.json');
-                return;
-              }
+              if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
               manifestEl.setAttribute('href', manifestUrl);
             })
             .catch(function () {
-              manifestEl.setAttribute('href', './manifest.json');
+              // Do not replace with generic WebStack manifest for a specific company
             });
         }
 
-        var pillEl = document.getElementById('tenant-code-pill');
-        if (pillEl) {
-          pillEl.textContent = '#' + slug;
-          pillEl.style.display = 'inline-flex';
-        }
-
+        // Always refresh branding from server on open
         fetch('/api/v1/tenant/branding.php?c=' + encodedSlug + '&_t=' + Date.now(), {
           credentials: 'include',
           cache: 'no-store',
@@ -560,48 +996,52 @@
             }
           })
           .then(function (payload) {
-            if (!payload || typeof payload !== 'object') return;
+            if (!payload || typeof payload !== 'object') {
+              document.documentElement.classList.remove('tenant-loading');
+              if (!cached) {
+                var titleFallback = document.getElementById('company-app-title');
+                if (titleFallback) titleFallback.textContent = 'تطبيق التوصيل';
+                document.documentElement.classList.add('tenant-logo-missing');
+                showPwaFallbackMode();
+              }
+              return;
+            }
+
             sessionStorage.removeItem('ws_if_challenge_reloaded');
             var b = payload.data || payload.tenant || payload.branding || payload.company || payload;
-            if (!b || typeof b !== 'object') return;
-
-            var name = String(b.app_name || b.courier_app_name || b.name || b.company_name || b.tenant_name || '').trim();
-            var logoUrl = String(b.logo_url || b.logo || b.icon_url || b.app_icon || '').trim();
-            var apkUrl = String(b.apk_url || b.android_apk_url || b.download_url || b.courier_apk_url || '').trim();
-
-            if (name) {
-              var titleEl = document.getElementById('company-app-title');
-              if (titleEl) titleEl.textContent = name;
-              document.title = 'تحميل ' + name;
-              var footerEl = document.getElementById('download-footer');
-              if (footerEl) footerEl.textContent = name + ' · بوابة التوزيع والتوصيل الميداني';
+            if (!b || typeof b !== 'object') {
+              document.documentElement.classList.remove('tenant-loading');
+              showPwaFallbackMode();
+              return;
             }
 
-            if (logoUrl) {
-              var logoImg = document.getElementById('company-logo');
-              if (logoImg) {
-                logoImg.onerror = function () {
-                  logoImg.onerror = null;
-                  logoImg.src = './webstack-logo.png';
-                };
-                logoImg.src = logoUrl;
-              }
-              ['favicon-link', 'apple-icon-180', 'apple-icon-default'].forEach(function (id) {
-                var el = document.getElementById(id);
-                if (el) el.setAttribute('href', logoUrl);
-              });
-            }
+            var fresh = {
+              slug: slug,
+              name: String(b.app_name || b.courier_app_name || b.name || b.company_name || b.tenant_name || '').trim(),
+              logoUrl: resolveUrl(b.logo_url || b.logo || b.icon_url || b.app_icon || b.company_logo || ''),
+              apkUrl: resolveUrl(b.apk_url || b.android_apk_url || b.download_url || b.courier_apk_url || ''),
+            };
 
-            if (apkUrl) {
-              var apkBtn = document.getElementById('apk-download-btn');
-              if (apkBtn) {
-                apkBtn.setAttribute('href', apkUrl);
-                apkBtn.setAttribute('download', slug + '-courier.apk');
-              }
+            if (b.branch_mode !== undefined) fresh.branchMode = b.branch_mode;
+            if (b.is_single_branch !== undefined) fresh.isSingleBranch = Boolean(Number(b.is_single_branch) === 1 || b.is_single_branch === true || b.is_single_branch === 'true');
+            if (b.live_map_enabled !== undefined) fresh.liveMapEnabled = Boolean(Number(b.live_map_enabled) === 1 || b.live_map_enabled === true || b.live_map_enabled === 'true');
+            if (b.branch_transfer_enabled !== undefined) fresh.branchTransferEnabled = Boolean(Number(b.branch_transfer_enabled) === 1 || b.branch_transfer_enabled === true || b.branch_transfer_enabled === 'true');
+
+            writeCachedBranding(fresh);
+            if (!fresh.name) {
+              var titleElEmpty = document.getElementById('company-app-title');
+              if (titleElEmpty) titleElEmpty.textContent = 'تطبيق التوصيل';
             }
+            applyBranding(fresh);
           })
           .catch(function () {
-            // Keep default branding gracefully
+            document.documentElement.classList.remove('tenant-loading');
+            if (!cached) {
+              var titleErr = document.getElementById('company-app-title');
+              if (titleErr) titleErr.textContent = 'تطبيق التوصيل';
+              document.documentElement.classList.add('tenant-logo-missing');
+              showPwaFallbackMode();
+            }
           });
       })();
     </script>

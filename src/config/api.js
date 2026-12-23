@@ -206,6 +206,118 @@ export function resolveApiAssetUrl(rawUrl) {
   return trimmed;
 }
 
+export function parseOptionalBoolean(value) {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') {
+    if (value === 1) return true;
+    if (value === 0) return false;
+  }
+  if (typeof value === 'string') {
+    const v = value.trim().toLowerCase();
+    if (v === '1' || v === 'true' || v === 'yes' || v === 'on') return true;
+    if (v === '0' || v === 'false' || v === 'no' || v === 'off') return false;
+  }
+  return undefined;
+}
+
+export function normalizeBranchMode(raw) {
+  if (typeof raw !== 'string') return undefined;
+  const v = raw.trim().toLowerCase();
+  if (v === 'single' || v === 'single_branch' || v === 'one_branch') return 'single';
+  if (v === 'single_map' || v === 'single_with_map' || v === 'one_branch_map') return 'single_map';
+  if (v === 'multi' || v === 'multi_branch' || v === 'branches') return 'multi';
+  return undefined;
+}
+
+export function extractTenantModeFlags(...sources) {
+  let branchMode;
+  let isSingleBranch;
+  let liveMapEnabled;
+  let branchTransferEnabled;
+
+  const inspect = (obj) => {
+    if (!obj || typeof obj !== 'object') return;
+    if (branchMode === undefined) {
+      branchMode = normalizeBranchMode(obj.branch_mode ?? obj.branchMode ?? obj.edition_mode);
+    }
+    if (isSingleBranch === undefined) {
+      isSingleBranch = parseOptionalBoolean(obj.is_single_branch ?? obj.isSingleBranch);
+    }
+    if (liveMapEnabled === undefined) {
+      liveMapEnabled = parseOptionalBoolean(obj.live_map_enabled ?? obj.liveMapEnabled);
+    }
+    if (branchTransferEnabled === undefined) {
+      branchTransferEnabled = parseOptionalBoolean(
+        obj.branch_transfer_enabled ?? obj.branchTransferEnabled
+      );
+    }
+  };
+
+  for (const src of sources) {
+    if (!src || typeof src !== 'object') continue;
+    inspect(src);
+    inspect(src.features);
+    inspect(src.settings);
+    inspect(src.capabilities);
+    inspect(src.tenant);
+    inspect(src.company);
+    inspect(src.branding);
+  }
+
+  return {
+    ...(branchMode !== undefined ? { branchMode } : {}),
+    ...(isSingleBranch !== undefined ? { isSingleBranch } : {}),
+    ...(liveMapEnabled !== undefined ? { liveMapEnabled } : {}),
+    ...(branchTransferEnabled !== undefined ? { branchTransferEnabled } : {}),
+  };
+}
+
+/**
+ * Derive runtime UI capabilities strictly respecting live_map_enabled independently of is_single_branch.
+ */
+export function resolveTenantCapabilities(branding, profile) {
+  const branchMode = branding?.branchMode ?? profile?.branchMode;
+  const rawSingle = branding?.isSingleBranch ?? profile?.isSingleBranch;
+  const rawLiveMap = branding?.liveMapEnabled ?? profile?.liveMapEnabled;
+  const rawTransfer = branding?.branchTransferEnabled ?? profile?.branchTransferEnabled;
+
+  const isSingleBranch =
+    typeof rawSingle === 'boolean'
+      ? rawSingle
+      : branchMode === 'single' || branchMode === 'single_map'
+        ? true
+        : branchMode === 'multi'
+          ? false
+          : false;
+
+  // NEVER hide map just because is_single_branch === true; rely strictly on live_map_enabled (or branch_mode === 'single' when flag absent)
+  const liveMapEnabled =
+    typeof rawLiveMap === 'boolean'
+      ? rawLiveMap
+      : branchMode === 'single'
+        ? false
+        : true;
+
+  const branchTransferEnabled =
+    typeof rawTransfer === 'boolean'
+      ? rawTransfer
+      : branchMode === 'single' || branchMode === 'single_map' || isSingleBranch
+        ? false
+        : true;
+
+  const effectiveMode =
+    branchMode ||
+    (isSingleBranch ? (liveMapEnabled ? 'single_map' : 'single') : 'multi');
+
+  return {
+    branchMode: effectiveMode,
+    isSingleBranch,
+    liveMapEnabled,
+    branchTransferEnabled,
+    showBranchLabel: !isSingleBranch,
+  };
+}
+
 export function normalizeTenantBranding(raw, fallbackSlug = '') {
   const container =
     raw && typeof raw === 'object'
@@ -242,6 +354,8 @@ export function normalizeTenantBranding(raw, fallbackSlug = '') {
     b.support_phone ?? b.dispatcher_phone ?? b.branch_phone ?? b.phone ?? ''
   ).trim();
 
+  const modeFlags = extractTenantModeFlags(b, raw);
+
   return {
     slug,
     name: name || nameAr || nameEn,
@@ -251,6 +365,7 @@ export function normalizeTenantBranding(raw, fallbackSlug = '') {
     currencySymbol: currencySymbol || undefined,
     apkUrl: apkUrl || undefined,
     supportPhone: supportPhone || undefined,
+    ...modeFlags,
   };
 }
 
@@ -530,7 +645,15 @@ export async function fetchTenantBranding(slug) {
   }
 
   const normalized = normalizeTenantBranding(raw, clean);
-  if (!normalized.slug && !normalized.name && !normalized.logoUrl) {
+  if (
+    !normalized.slug &&
+    !normalized.name &&
+    !normalized.logoUrl &&
+    normalized.branchMode === undefined &&
+    normalized.liveMapEnabled === undefined &&
+    normalized.branchTransferEnabled === undefined &&
+    normalized.isSingleBranch === undefined
+  ) {
     return null;
   }
   return saveTenantBranding(clean, normalized);

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { Building2, ChevronLeft, ChevronRight } from 'lucide-react';
 import webstackLogo from '../assets/webstack-logo.png';
 import { CourierProfile, Language, TenantBranding } from '../types/courier';
 import { t } from '../i18n/translations';
@@ -8,6 +8,8 @@ interface AppHeaderProps {
   title: string;
   courier: CourierProfile;
   branding?: TenantBranding | null;
+  tenantSlug?: string;
+  brandingLoading?: boolean;
   lang: Language;
   isOnline?: boolean;
   showBack?: boolean;
@@ -19,6 +21,8 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   title,
   courier,
   branding,
+  tenantSlug,
+  brandingLoading = false,
   lang,
   isOnline = true,
   showBack,
@@ -31,12 +35,17 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
     setLogoError(false);
   }, [branding?.logoUrl]);
 
+  const hasTenant = Boolean((tenantSlug || branding?.slug || '').trim());
+  const isBrandingPending = hasTenant && brandingLoading && !branding?.name && !branding?.logoUrl;
+  const resolvedBrandName =
+    (lang === 'ar' ? branding?.nameAr : branding?.nameEn) || branding?.name || '';
   const activeLogoSrc =
-    branding?.logoUrl && !logoError ? branding.logoUrl : webstackLogo;
-  const brandShortName =
-    (lang === 'ar' ? branding?.nameAr : branding?.nameEn) ||
-    branding?.name ||
-    t(lang, 'appShort');
+    branding?.logoUrl && !logoError
+      ? branding.logoUrl
+      : !hasTenant
+        ? webstackLogo
+        : '';
+  const brandShortName = resolvedBrandName || (hasTenant ? '' : t(lang, 'appShort'));
 
   const initials = String(courier?.name || '')
     .trim()
@@ -63,21 +72,31 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                 <ChevronLeft className="w-5 h-5" />
               )}
             </button>
-          ) : (
+          ) : isBrandingPending ? (
+            <div className="w-9 h-9 rounded-xl bg-surface-container-high animate-pulse shrink-0" />
+          ) : activeLogoSrc ? (
             <div className="w-9 h-9 rounded-xl bg-white p-1 flex items-center justify-center shadow-sm shrink-0 overflow-hidden">
               <img
                 src={activeLogoSrc}
-                alt={brandShortName}
+                alt={brandShortName || 'Company Logo'}
                 onError={() => setLogoError(true)}
                 className="w-full h-full object-contain"
               />
             </div>
+          ) : (
+            <div className="w-9 h-9 rounded-xl bg-surface-container-high border border-outline-variant/30 flex items-center justify-center text-on-surface-variant shrink-0">
+              <Building2 className="w-4 h-4" />
+            </div>
           )}
 
           <div className="flex flex-col min-w-0">
-            <span className="text-[11px] text-on-surface-variant font-medium leading-none truncate">
-              {brandShortName}
-            </span>
+            {isBrandingPending ? (
+              <span className="h-2.5 w-20 rounded-full bg-surface-container-high animate-pulse" />
+            ) : brandShortName ? (
+              <span className="text-[11px] text-on-surface-variant font-medium leading-none truncate">
+                {brandShortName}
+              </span>
+            ) : null}
             <h1 className="font-display text-base font-bold text-on-surface truncate leading-tight mt-0.5">
               {title}
             </h1>

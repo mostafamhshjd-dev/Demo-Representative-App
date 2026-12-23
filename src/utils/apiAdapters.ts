@@ -1,4 +1,5 @@
 import {
+  BranchMode,
   BranchTarget,
   CourierProfile,
   CustodyParcel,
@@ -14,7 +15,11 @@ import {
   TransferShipmentItem,
 } from '../types/courier';
 import { DEMO_COURIER, DEMO_CUSTODY } from '../data/previewData';
-import { normalizeTenantBranding, sanitizeTenantSlug } from '../config/api.js';
+import {
+  extractTenantModeFlags,
+  normalizeTenantBranding,
+  sanitizeTenantSlug,
+} from '../config/api.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyRecord = Record<string, any>;
@@ -160,13 +165,23 @@ export function extractAuthPayload(raw: AnyRecord): {
       ? normalizeTenantBranding(container, tenantSlug || '')
       : null;
 
+  const modeFlags = extractTenantModeFlags(u, tenantObj, container, raw);
+
   const tenantBranding =
-    normalizedBranding &&
-    (normalizedBranding.slug || normalizedBranding.name || normalizedBranding.logoUrl)
+    (normalizedBranding &&
+      (normalizedBranding.slug ||
+        normalizedBranding.name ||
+        normalizedBranding.logoUrl ||
+        normalizedBranding.branchMode !== undefined ||
+        normalizedBranding.liveMapEnabled !== undefined ||
+        normalizedBranding.branchTransferEnabled !== undefined ||
+        normalizedBranding.isSingleBranch !== undefined)) ||
+    Object.keys(modeFlags).length > 0
       ? {
-          ...normalizedBranding,
-          slug: normalizedBranding.slug || tenantSlug || '',
-          currencySymbol: normalizedBranding.currencySymbol || currencySymbol || undefined,
+          ...(normalizedBranding || { slug: tenantSlug || '', name: '' }),
+          slug: normalizedBranding?.slug || tenantSlug || '',
+          currencySymbol: normalizedBranding?.currencySymbol || currencySymbol || undefined,
+          ...modeFlags,
         }
       : undefined;
 
@@ -182,6 +197,7 @@ export function extractAuthPayload(raw: AnyRecord): {
     shiftLabel: pickNonEmptyString(u.shift_label, u.shift_name, 'متصل • جاهز للعمل'),
     avatarUrl: u.avatar || u.avatar_url || u.photo || undefined,
     currencySymbol: currencySymbol || undefined,
+    ...modeFlags,
     deliveryRate: toNumber(u.delivery_rate ?? u.success_rate, DEMO_COURIER.deliveryRate),
     deliveryRateDelta: String(u.delivery_rate_delta ?? '+2.4%'),
     completedToday: toNumber(u.completed_today ?? u.delivered_today, 0),
@@ -1233,6 +1249,10 @@ export function normalizeTasksResponse(raw: AnyRecord): {
   completedToday?: number;
   totalToday?: number;
   branchName?: string;
+  branchMode?: BranchMode;
+  isSingleBranch?: boolean;
+  liveMapEnabled?: boolean;
+  branchTransferEnabled?: boolean;
 } {
   const payload = raw?.data ?? raw ?? {};
   const collected: ShipmentTask[] = [];
@@ -1432,6 +1452,7 @@ export function normalizeTasksResponse(raw: AnyRecord): {
     payload.near_branch_suggestion ?? raw?.near_branch_suggestion
   );
   const currencySymbol = extractCurrencySymbol(payload, raw);
+  const modeFlags = extractTenantModeFlags(payload, raw, payload.courier, raw?.courier);
 
   return {
     tasks: mergedTasks,
@@ -1449,6 +1470,7 @@ export function normalizeTasksResponse(raw: AnyRecord): {
       payload.completed_today !== undefined ? toNumber(payload.completed_today, 0) : undefined,
     totalToday: payload.total_today !== undefined ? toNumber(payload.total_today, 0) : undefined,
     branchName: branchName || undefined,
+    ...modeFlags,
   };
 }
 

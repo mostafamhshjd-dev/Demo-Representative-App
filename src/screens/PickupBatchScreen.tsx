@@ -41,6 +41,7 @@ interface PickupBatchScreenProps {
   lang: Language;
   loading?: boolean;
   submitting: boolean;
+  liveMapEnabled?: boolean;
   onOpenOnMap: (batch: ShipmentTask) => void;
   onConfirmPickup: (payload: PickupConfirmActionPayload) => Promise<void>;
 }
@@ -50,6 +51,7 @@ export const PickupBatchScreen: React.FC<PickupBatchScreenProps> = ({
   lang,
   loading = false,
   submitting,
+  liveMapEnabled = true,
   onOpenOnMap,
   onConfirmPickup,
 }) => {
@@ -305,24 +307,28 @@ export const PickupBatchScreen: React.FC<PickupBatchScreenProps> = ({
 
         {/* Merchant Contact & Map Controls */}
         <div className="grid grid-cols-2 gap-2 pt-1">
-          <button
-            type="button"
-            onClick={() => onOpenOnMap(batch)}
-            className="min-h-[46px] px-3 rounded-xl bg-secondary/15 hover:bg-secondary/20 border border-secondary/35 text-secondary text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.98] transition cursor-pointer min-w-0"
-          >
-            <MapPin className="w-4 h-4 shrink-0" />
-            <span className="truncate">{t(lang, 'openLocationOnMap')}</span>
-          </button>
+          {liveMapEnabled && (
+            <>
+              <button
+                type="button"
+                onClick={() => onOpenOnMap(batch)}
+                className="min-h-[46px] px-3 rounded-xl bg-secondary/15 hover:bg-secondary/20 border border-secondary/35 text-secondary text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.98] transition cursor-pointer min-w-0"
+              >
+                <MapPin className="w-4 h-4 shrink-0" />
+                <span className="truncate">{t(lang, 'openLocationOnMap')}</span>
+              </button>
 
-          <a
-            href={mapsUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="min-h-[46px] px-3 rounded-xl bg-surface-container-high hover:bg-surface-bright text-on-surface text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.98] transition min-w-0"
-          >
-            <ExternalLink className="w-4 h-4 text-primary shrink-0" />
-            <span className="truncate">{t(lang, 'navigateGoogleMaps')}</span>
-          </a>
+              <a
+                href={mapsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[46px] px-3 rounded-xl bg-surface-container-high hover:bg-surface-bright text-on-surface text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.98] transition min-w-0"
+              >
+                <ExternalLink className="w-4 h-4 text-primary shrink-0" />
+                <span className="truncate">{t(lang, 'navigateGoogleMaps')}</span>
+              </a>
+            </>
+          )}
 
           <a
             href={`tel:${batch.customerPhone}`}

@@ -8,6 +8,7 @@ export type TaskCategory =
   | 'merchant_returns'
   | 'returns';
 export type DeliveryOutcome = 'delivered' | 'partial_return' | 'full_return' | 'postponed';
+export type BranchMode = 'single' | 'single_map' | 'multi';
 export type ReturnShippingPayer = 'customer' | 'merchant' | 'none';
 
 export interface CourierProfile {
@@ -22,6 +23,10 @@ export interface CourierProfile {
   shiftLabel: string;
   avatarUrl?: string;
   currencySymbol?: string;
+  branchMode?: BranchMode;
+  isSingleBranch?: boolean;
+  liveMapEnabled?: boolean;
+  branchTransferEnabled?: boolean;
   deliveryRate: number;
   deliveryRateDelta: string;
   completedToday: number;
@@ -256,5 +261,9 @@ export interface TenantBranding {
   currencySymbol?: string;
   apkUrl?: string;
   supportPhone?: string;
+  branchMode?: BranchMode;
+  isSingleBranch?: boolean;
+  liveMapEnabled?: boolean;
+  branchTransferEnabled?: boolean;
 }
 

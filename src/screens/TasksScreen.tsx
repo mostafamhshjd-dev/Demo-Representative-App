@@ -54,6 +54,9 @@ interface TasksScreenProps {
   refreshCooldown?: boolean;
   deliveringMerchantBatchId?: string | null;
   confirmingHandoffId?: string | null;
+  liveMapEnabled?: boolean;
+  branchTransferEnabled?: boolean;
+  showBranchLabel?: boolean;
   lang: Language;
   onRefresh: () => void;
   onSelectShipment: (shipment: ShipmentTask) => void;
@@ -94,6 +97,9 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({
   refreshCooldown = false,
   deliveringMerchantBatchId = null,
   confirmingHandoffId = null,
+  liveMapEnabled = true,
+  branchTransferEnabled = true,
+  showBranchLabel = true,
   lang,
   onRefresh,
   onSelectShipment,
@@ -116,7 +122,7 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({
     );
     const deliveryCount = active.filter((i) => i.category === 'delivery').length;
     const pickupCount = active.filter((i) => i.category === 'pickup').length;
-    const branchTransfersCount = transferHandoffs.length;
+    const branchTransfersCount = branchTransferEnabled ? transferHandoffs.length : 0;
     const merchantReturnTasksCount = active.filter((i) => i.category === 'merchant_returns').length;
     const merchantReturnsCount = merchantReturnBatches.length + merchantReturnTasksCount;
     return {
@@ -127,7 +133,14 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({
       totalRemaining:
         deliveryCount + pickupCount + branchTransfersCount + merchantReturnsCount,
     };
-  }, [tasks, merchantReturnBatches, transferHandoffs]);
+  }, [tasks, merchantReturnBatches, transferHandoffs, branchTransferEnabled]);
+
+  // Leave branch_transfer tab automatically if branchTransferEnabled becomes false
+  useEffect(() => {
+    if (!branchTransferEnabled && activeCategory === 'branch_transfer') {
+      setActiveCategory('delivery');
+    }
+  }, [branchTransferEnabled, activeCategory]);
 
   // If the courier has 0 delivery orders on load, switch automatically to the first non-empty tab.
   useEffect(() => {
@@ -135,7 +148,7 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({
     if (counts.delivery === 0 && activeCategory === 'delivery') {
       if (counts.pickup > 0) {
         setActiveCategory('pickup');
-      } else if (counts.branchTransfers > 0) {
+      } else if (branchTransferEnabled && counts.branchTransfers > 0) {
         setActiveCategory('branch_transfer');
       } else if (counts.merchantReturns > 0) {
         setActiveCategory('merchant_returns');
@@ -146,6 +159,7 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({
     counts.pickup,
     counts.branchTransfers,
     counts.merchantReturns,
+    branchTransferEnabled,
     activeCategory,
   ]);
 
@@ -325,10 +339,11 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({
   return (
     <PullToRefresh lang={lang} refreshing={loading} onRefresh={onRefresh}>
       <div className="w-full max-w-2xl mx-auto px-4 pt-3 pb-28 space-y-4">
-        {/* Prominent Receiver Handover Confirmation Alert (awaiting_my_receive_confirm === true) */}
-        {transferHandoffs
-          .filter((h) => h.role === 'receiver' && h.awaitingMyReceiveConfirm)
-          .map((h) => {
+        {/* Prominent Receiver Handover Confirmation Alert (multi-branch mode only) */}
+        {branchTransferEnabled &&
+          transferHandoffs
+            .filter((h) => h.role === 'receiver' && h.awaitingMyReceiveConfirm)
+            .map((h) => {
             const isConfirming = confirmingHandoffId === h.id;
             return (
               <section
@@ -391,9 +406,11 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({
               <span className="font-display text-base sm:text-lg font-bold text-on-surface truncate">
                 {t(lang, 'welcomeCaptain')} {firstName}
               </span>
-              <span className="text-xs text-on-surface-variant truncate">
-                {t(lang, 'branchLabel')}: {branchDisplay}
-              </span>
+              {showBranchLabel && (
+                <span className="text-xs text-on-surface-variant truncate">
+                  {t(lang, 'branchLabel')}: {branchDisplay}
+                </span>
+              )}
             </div>
           </div>
 
@@ -468,9 +485,11 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({
         </div>
       </section>
 
-      {/* Segmented Category Filter Tabs (4 Tabs) */}
+      {/* Segmented Category Filter Tabs (4 in multi-branch, 3 in single-branch) */}
       <section
-        className="grid grid-cols-2 sm:grid-cols-4 gap-1 bg-surface-container-low border border-outline-variant/25 p-1 rounded-2xl sm:rounded-full shadow-sm"
+        className={`grid ${
+          branchTransferEnabled ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'
+        } gap-1 bg-surface-container-low border border-outline-variant/25 p-1 rounded-2xl sm:rounded-full shadow-sm`}
         role="tablist"
       >
         {(
@@ -500,7 +519,9 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({
               icon: <RotateCcw className="w-3.5 h-3.5 shrink-0" />,
             },
           ] as const
-        ).map((tab) => {
+        )
+          .filter((tab) => branchTransferEnabled || tab.id !== 'branch_transfer')
+          .map((tab) => {
           const selected = activeCategory === tab.id;
           const isAccentSecondary = tab.id === 'pickup' || tab.id === 'merchant_returns';
           const isTransferTab = tab.id === 'branch_transfer';
@@ -1144,7 +1165,7 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({
                   </div>
 
                   {/* Merchant Call / WhatsApp / Open Location on Map */}
-                  <div className="grid grid-cols-3 gap-2 pt-0.5">
+                  <div className={`grid ${liveMapEnabled ? 'grid-cols-3' : 'grid-cols-2'} gap-2 pt-0.5`}>
                     <a
                       href={batch.merchantPhone ? `tel:${batch.merchantPhone}` : undefined}
                       className={`min-h-[44px] bg-surface-container-high hover:bg-surface-bright active:scale-[0.98] text-on-surface rounded-xl flex items-center justify-center gap-1.5 text-xs font-bold transition-all ${
@@ -1167,25 +1188,27 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({
                       <span>{t(lang, 'whatsapp')}</span>
                     </a>
 
-                    {hasCoords ? (
-                      <button
-                        type="button"
-                        onClick={() => onOpenMerchantReturnOnMap(batch)}
-                        className="min-h-[44px] px-1.5 bg-surface-container-highest hover:bg-surface-bright active:scale-[0.98] text-on-surface rounded-xl flex items-center justify-center gap-1 text-[11px] font-bold transition-all cursor-pointer"
-                      >
-                        <MapPin className="w-4 h-4 text-secondary shrink-0" />
-                        <span className="truncate">{t(lang, 'openLocationOnMap')}</span>
-                      </button>
-                    ) : (
-                      <a
-                        href={mapsUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="min-h-[44px] px-1.5 bg-surface-container-highest hover:bg-surface-bright active:scale-[0.98] text-on-surface rounded-xl flex items-center justify-center gap-1 text-[11px] font-bold transition-all"
-                      >
-                        <Navigation className="w-4 h-4 text-secondary shrink-0" />
-                        <span className="truncate">{t(lang, 'navMap')}</span>
-                      </a>
+                    {liveMapEnabled && (
+                      hasCoords ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenMerchantReturnOnMap(batch)}
+                          className="min-h-[44px] px-1.5 bg-surface-container-highest hover:bg-surface-bright active:scale-[0.98] text-on-surface rounded-xl flex items-center justify-center gap-1 text-[11px] font-bold transition-all cursor-pointer"
+                        >
+                          <MapPin className="w-4 h-4 text-secondary shrink-0" />
+                          <span className="truncate">{t(lang, 'openLocationOnMap')}</span>
+                        </button>
+                      ) : (
+                        <a
+                          href={mapsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[44px] px-1.5 bg-surface-container-highest hover:bg-surface-bright active:scale-[0.98] text-on-surface rounded-xl flex items-center justify-center gap-1 text-[11px] font-bold transition-all"
+                        >
+                          <Navigation className="w-4 h-4 text-secondary shrink-0" />
+                          <span className="truncate">{t(lang, 'navMap')}</span>
+                        </a>
+                      )
                     )}
                   </div>
 
@@ -1307,7 +1330,7 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({
                     )}
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2 pt-0.5">
+                  <div className={`grid ${liveMapEnabled ? 'grid-cols-3' : 'grid-cols-2'} gap-2 pt-0.5`}>
                     <a
                       href={item.customerPhone ? `tel:${item.customerPhone}` : undefined}
                       className={`min-h-[44px] bg-surface-container-high hover:bg-surface-bright text-on-surface rounded-xl flex items-center justify-center gap-1.5 text-xs font-bold transition-all ${
@@ -1328,15 +1351,17 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({
                       <MessageCircle className="w-4 h-4 text-primary shrink-0" />
                       <span>{t(lang, 'whatsapp')}</span>
                     </a>
-                    <a
-                      href={mapsUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="min-h-[44px] bg-surface-container-highest hover:bg-surface-bright text-on-surface rounded-xl flex items-center justify-center gap-1.5 text-xs font-bold transition-all"
-                    >
-                      <Navigation className="w-4 h-4 text-secondary shrink-0" />
-                      <span>{t(lang, 'navigate')}</span>
-                    </a>
+                    {liveMapEnabled && (
+                      <a
+                        href={mapsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[44px] bg-surface-container-highest hover:bg-surface-bright text-on-surface rounded-xl flex items-center justify-center gap-1.5 text-xs font-bold transition-all"
+                      >
+                        <Navigation className="w-4 h-4 text-secondary shrink-0" />
+                        <span>{t(lang, 'navigate')}</span>
+                      </a>
+                    )}
                   </div>
                 </article>
               );
@@ -1612,8 +1637,8 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({
                   </div>
                 )}
 
-                {/* 3-Button Thumb-Sized Driver Action Corridor */}
-                <div className="grid grid-cols-3 gap-2 pt-0.5">
+                {/* Thumb-Sized Driver Action Corridor */}
+                <div className={`grid ${liveMapEnabled ? 'grid-cols-3' : 'grid-cols-2'} gap-2 pt-0.5`}>
                   <a
                     href={`tel:${item.customerPhone}`}
                     className="min-h-[46px] bg-surface-container-high hover:bg-surface-bright active:scale-[0.98] text-on-surface rounded-xl flex items-center justify-center gap-1.5 text-xs font-bold transition-all"
@@ -1632,31 +1657,33 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({
                     <span>{t(lang, 'whatsapp')}</span>
                   </a>
 
-                  {isPickup ? (
-                    <button
-                      type="button"
-                      onClick={() => onOpenOnMap(item)}
-                      className="min-h-[46px] bg-surface-container-highest hover:bg-surface-bright active:scale-[0.98] text-on-surface rounded-xl flex items-center justify-center gap-1.5 text-xs font-bold transition-all cursor-pointer"
-                    >
-                      <MapPin className="w-4 h-4 text-secondary shrink-0" />
-                      <span>{t(lang, 'navMap')}</span>
-                    </button>
-                  ) : (
-                    <a
-                      href={mapsUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={`min-h-[46px] rounded-xl flex items-center justify-center gap-1.5 text-xs font-bold transition-all active:scale-[0.98] ${
-                        isFirst
-                          ? 'bg-primary text-on-primary shadow-sm'
-                          : 'bg-surface-container-highest hover:bg-surface-bright text-on-surface'
-                      }`}
-                    >
-                      <Navigation
-                        className={`w-4 h-4 shrink-0 ${isFirst ? 'text-on-primary' : 'text-primary'}`}
-                      />
-                      <span>{t(lang, 'navigate')}</span>
-                    </a>
+                  {liveMapEnabled && (
+                    isPickup ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenOnMap(item)}
+                        className="min-h-[46px] bg-surface-container-highest hover:bg-surface-bright active:scale-[0.98] text-on-surface rounded-xl flex items-center justify-center gap-1.5 text-xs font-bold transition-all cursor-pointer"
+                      >
+                        <MapPin className="w-4 h-4 text-secondary shrink-0" />
+                        <span>{t(lang, 'navMap')}</span>
+                      </button>
+                    ) : (
+                      <a
+                        href={mapsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={`min-h-[46px] rounded-xl flex items-center justify-center gap-1.5 text-xs font-bold transition-all active:scale-[0.98] ${
+                          isFirst
+                            ? 'bg-primary text-on-primary shadow-sm'
+                            : 'bg-surface-container-highest hover:bg-surface-bright text-on-surface'
+                        }`}
+                      >
+                        <Navigation
+                          className={`w-4 h-4 shrink-0 ${isFirst ? 'text-on-primary' : 'text-primary'}`}
+                        />
+                        <span>{t(lang, 'navigate')}</span>
+                      </a>
+                    )
                   )}
                 </div>
               </article>

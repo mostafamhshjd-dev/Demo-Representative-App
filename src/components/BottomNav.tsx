@@ -7,6 +7,7 @@ interface BottomNavProps {
   activeTab: ActiveTab;
   lang: Language;
   pendingCount?: number;
+  liveMapEnabled?: boolean;
   onChange: (tab: ActiveTab) => void;
 }
 
@@ -14,9 +15,10 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   activeTab,
   lang,
   pendingCount = 0,
+  liveMapEnabled = true,
   onChange,
 }) => {
-  const items: Array<{ id: ActiveTab; label: string; icon: React.ReactNode; badge?: number }> = [
+  const allItems: Array<{ id: ActiveTab; label: string; icon: React.ReactNode; badge?: number }> = [
     {
       id: 'tasks',
       label: t(lang, 'navTasks'),
@@ -39,13 +41,18 @@ export const BottomNav: React.FC<BottomNavProps> = ({
       icon: <UserCheck className="w-5 h-5" />,
     },
   ];
+  const items = liveMapEnabled ? allItems : allItems.filter((item) => item.id !== 'map');
 
   return (
     <nav
       aria-label="Bottom Navigation"
       className="fixed bottom-0 inset-x-0 z-40 pb-safe bg-surface-container-low/95 backdrop-blur-xl border-t border-outline-variant/30 shadow-[0_-8px_28px_rgba(0,0,0,0.25)]"
     >
-      <div className="max-w-2xl mx-auto grid grid-cols-4 items-center h-17 px-2">
+      <div
+        className={`max-w-2xl mx-auto grid ${
+          items.length === 3 ? 'grid-cols-3' : 'grid-cols-4'
+        } items-center h-17 px-2`}
+      >
         {items.map((item) => {
           const isActive = activeTab === item.id;
           return (

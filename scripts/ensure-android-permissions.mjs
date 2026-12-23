@@ -22,7 +22,9 @@ const tenantSlug = (
   .replace(/[^a-z0-9_-]/g, '');
 
 const logoUrl = (
+  process.env.ICON_URL ||
   process.env.TENANT_LOGO_URL ||
+  getArgValue('--icon-url') ||
   getArgValue('--logo-url') ||
   ''
 ).trim();
@@ -34,7 +36,9 @@ const customAppName = (
 ).trim();
 
 const customAppId = (
+  process.env.PACKAGE_ID ||
   process.env.APP_ID ||
+  getArgValue('--package-id') ||
   getArgValue('--app-id') ||
   ''
 ).trim();
@@ -129,25 +133,98 @@ canvas.save(dst, "PNG")
   return false;
 }
 
+function generateSplashPng(sourcePath, destPath, bgHex = '#FFFFFF') {
+  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+  const size = 2732;
+  const iconMax = Math.round(size * 0.34);
+
+  if (commandExists('python3')) {
+    try {
+      const pyScript = `
+import sys
+from PIL import Image
+src, dst, bg_hex = sys.argv[1], sys.argv[2], sys.argv[3].lstrip('#')
+bg_rgb = tuple(int(bg_hex[i:i+2], 16) for i in (0, 2, 4))
+canvas = Image.new("RGBA", (${size}, ${size}), bg_rgb + (255,))
+img = Image.open(src).convert("RGBA")
+img.thumbnail((${iconMax}, ${iconMax}), Image.Resampling.LANCZOS)
+x = (${size} - img.width) // 2
+y = (${size} - img.height) // 2
+canvas.paste(img, (x, y), img)
+canvas.convert("RGB").save(dst, "PNG")
+`;
+      execFileSync('python3', ['-c', pyScript, sourcePath, destPath, bgHex], {
+        stdio: 'pipe',
+      });
+      console.log(
+        `[ensure-android-permissions] Generated ${size}x${size} splash (${bgHex}) via Pillow: ${path.relative(cwd, destPath)}`
+      );
+      return true;
+    } catch {
+      // Fallback to ImageMagick
+    }
+  }
+
+  for (const bin of ['magick', 'convert']) {
+    if (commandExists(bin)) {
+      try {
+        execFileSync(
+          bin,
+          [
+            sourcePath,
+            '-resize',
+            `${iconMax}x${iconMax}`,
+            '-background',
+            bgHex,
+            '-gravity',
+            'center',
+            '-extent',
+            `${size}x${size}`,
+            '-alpha',
+            'remove',
+            '-alpha',
+            'off',
+            `PNG24:${destPath}`,
+          ],
+          { stdio: 'pipe' }
+        );
+        console.log(
+          `[ensure-android-permissions] Generated ${size}x${size} splash (${bgHex}) via ${bin}: ${path.relative(cwd, destPath)}`
+        );
+        return true;
+      } catch {
+        // Try next tool
+      }
+    }
+  }
+
+  console.log(
+    `[ensure-android-permissions] Skipped splash generation for ${path.relative(cwd, destPath)} (install Pillow or ImageMagick).`
+  );
+  return false;
+}
+
 async function prepareWhiteLabelAssets() {
   const assetsDir = path.join(cwd, 'assets');
   const iconOnlyPath = path.join(assetsDir, 'icon-only.png');
   const iconForegroundPath = path.join(assetsDir, 'icon-foreground.png');
+  const splashLightPath = path.join(assetsDir, 'splash.png');
+  const splashDarkPath = path.join(assetsDir, 'splash-dark.png');
   const playStoreIconName = tenantSlug
     ? `playstore-icon-512-${tenantSlug}.png`
     : 'playstore-icon-512.png';
   const playStoreIconPath = path.join(assetsDir, playStoreIconName);
 
   if (logoUrl && /^https?:\/\//i.test(logoUrl)) {
-    console.log(`[ensure-android-permissions] Downloading custom tenant logo from: ${logoUrl}`);
+    console.log(`[ensure-android-permissions] Downloading custom tenant icon from: ${logoUrl}`);
     const res = await fetch(logoUrl);
     if (!res.ok) {
-      throw new Error(`Failed to download logo_url (${res.status} ${res.statusText})`);
+      throw new Error(`Failed to download icon_url/logo_url (${res.status} ${res.statusText})`);
     }
     const arrayBuffer = await res.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
     if (buffer.length < 64) {
-      throw new Error('Downloaded logo_url file appears empty or invalid.');
+      throw new Error('Downloaded icon_url/logo_url file appears empty or invalid.');
     }
 
     fs.mkdirSync(assetsDir, { recursive: true });
@@ -158,6 +235,10 @@ async function prepareWhiteLabelAssets() {
     generate512Png(tempDownloadPath, playStoreIconPath);
     fs.copyFileSync(playStoreIconPath, iconOnlyPath);
     fs.copyFileSync(playStoreIconPath, iconForegroundPath);
+
+    // Generate branded light/dark Splash screens for Capacitor Android assets
+    generateSplashPng(playStoreIconPath, splashLightPath, '#FFFFFF');
+    generateSplashPng(playStoreIconPath, splashDarkPath, '#0F172A');
 
     // Also update bundled web & public logos for offline/local APK shell
     const publicLogo = path.join(cwd, 'public', 'webstack-logo.png');
@@ -170,9 +251,11 @@ async function prepareWhiteLabelAssets() {
     }
 
     fs.rmSync(tempDownloadPath, { force: true });
-    console.log('[ensure-android-permissions] Updated Capacitor & Play Store icons from custom logo_url.');
+    console.log('[ensure-android-permissions] Updated Capacitor icons, splash screens & Play Store 512x512 icon from custom icon_url/logo_url.');
   } else if (fs.existsSync(iconOnlyPath)) {
     generate512Png(iconOnlyPath, playStoreIconPath);
+    generateSplashPng(iconOnlyPath, splashLightPath, '#FFFFFF');
+    generateSplashPng(iconOnlyPath, splashDarkPath, '#0F172A');
   }
 }
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  Building2,
   Eye,
   EyeOff,
   Headphones,
@@ -25,6 +26,7 @@ interface LoginScreenProps {
   lang: Language;
   tenantSlug: string;
   branding: TenantBranding | null;
+  brandingLoading?: boolean;
   onToggleLanguage: (lang: Language) => void;
   onLoginSubmit: (
     identifier: string,
@@ -37,6 +39,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   lang,
   tenantSlug,
   branding,
+  brandingLoading = false,
   onToggleLanguage,
   onLoginSubmit,
 }) => {
@@ -53,12 +56,18 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   }, [branding?.logoUrl]);
 
   const cleanTenantSlug = sanitizeTenantSlug(tenantSlug);
+  const hasTenant = Boolean(cleanTenantSlug);
+  const isBrandingPending =
+    hasTenant && brandingLoading && !branding?.name && !branding?.logoUrl;
   const activeLogoSrc =
-    branding?.logoUrl && !logoError ? branding.logoUrl : webstackLogo;
-  const displayBrandName =
-    (lang === 'ar' ? branding?.nameAr : branding?.nameEn) ||
-    branding?.name ||
-    t(lang, 'appBrand');
+    branding?.logoUrl && !logoError
+      ? branding.logoUrl
+      : !hasTenant
+        ? webstackLogo
+        : '';
+  const resolvedBrandName =
+    (lang === 'ar' ? branding?.nameAr : branding?.nameEn) || branding?.name || '';
+  const displayBrandName = resolvedBrandName || (hasTenant ? '' : t(lang, 'appBrand'));
   const supportPhone = branding?.supportPhone || DEMO_COURIER.dispatcherPhone;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -170,27 +179,41 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
         {/* Center Brand & Login Form */}
         <div className="flex flex-col items-center w-full my-auto py-8">
-          {/* Dynamic Brand Logo Container */}
+          {/* Dynamic Brand Logo Container (Neutral Skeleton when tenant branding is loading) */}
           <div className="relative mb-6 group">
             <div className="absolute -inset-2 bg-primary/20 rounded-full blur-xl transition duration-500 group-hover:bg-primary/30" />
-            <div className="relative w-24 h-24 rounded-full p-2.5 bg-white shadow-xl ring-4 ring-surface-container-high flex items-center justify-center overflow-hidden">
-              <img
-                src={activeLogoSrc}
-                alt={displayBrandName}
-                onError={() => setLogoError(true)}
-                className="w-full h-full object-contain"
-              />
-            </div>
+            {isBrandingPending ? (
+              <div className="relative w-24 h-24 rounded-full bg-surface-container-high ring-4 ring-surface-container-high animate-pulse shadow-xl" />
+            ) : activeLogoSrc ? (
+              <div className="relative w-24 h-24 rounded-full p-2.5 bg-white shadow-xl ring-4 ring-surface-container-high flex items-center justify-center overflow-hidden">
+                <img
+                  src={activeLogoSrc}
+                  alt={displayBrandName || 'Company Logo'}
+                  onError={() => setLogoError(true)}
+                  className="w-full h-full object-contain"
+                />
+              </div>
+            ) : (
+              <div className="relative w-24 h-24 rounded-full bg-surface-container-high ring-4 ring-surface-container-high shadow-xl flex items-center justify-center text-on-surface-variant">
+                <Building2 className="w-10 h-10" />
+              </div>
+            )}
             <div className="absolute -bottom-1 ltr:-right-1 rtl:-left-1 bg-surface-container-highest border border-outline-variant/40 text-primary rounded-full p-1.5 shadow-md">
               <Truck className="w-4 h-4" />
             </div>
           </div>
 
           {/* Title & Subtitle */}
-          <div className="text-center mb-8">
-            <h1 className="font-display text-2xl sm:text-3xl font-bold text-on-surface tracking-tight mb-1.5">
-              {displayBrandName}
-            </h1>
+          <div className="text-center mb-8 w-full flex flex-col items-center">
+            {isBrandingPending ? (
+              <div className="h-8 w-48 rounded-full bg-surface-container-high animate-pulse mb-2.5" />
+            ) : displayBrandName ? (
+              <h1 className="font-display text-2xl sm:text-3xl font-bold text-on-surface tracking-tight mb-1.5">
+                {displayBrandName}
+              </h1>
+            ) : (
+              <div className="h-7 w-36 rounded-full bg-surface-container-high/70 mb-2" />
+            )}
             <p className="text-sm text-on-surface-variant max-w-xs mx-auto leading-relaxed">
               {t(lang, 'loginSubtitle')}
             </p>
@@ -342,7 +365,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         <footer className="text-center pt-2">
           <div className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-full bg-surface-container-lowest border border-outline-variant/20 text-on-surface-variant text-[11px] font-medium">
             <Terminal className="w-3.5 h-3.5 text-primary" />
-            <span>{t(lang, 'footerVersion')}</span>
+            <span>{hasTenant ? 'v2.4.0' : t(lang, 'footerVersion')}</span>
           </div>
         </footer>
       </div>
