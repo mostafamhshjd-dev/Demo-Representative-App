@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tenant_slug:
-        description: 'Tenant slug (e.g. express-cairo) — leave empty for default WebStack build'
+        description: 'Tenant code/slug (e.g. 11 or express-cairo) — leave empty for default WebStack build'
         required: false
         type: string
         default: ''
@@ -26,15 +26,15 @@ on:
         type: string
         default: ''
       package_id:
-        description: 'Full Android applicationId (e.g. com.company.courier) — optional'
+        description: 'Full Android applicationId (e.g. uk.codix.shipping.courier) — optional'
         required: false
         type: string
         default: ''
       api_base_url:
-        description: 'API Base URL (e.g. https://shipping-system.codix.uk/api/v1) for standalone build'
+        description: 'API Base URL (default: https://shipping-system.codix.uk/api/v1)'
         required: false
         type: string
-        default: ''
+        default: 'https://shipping-system.codix.uk/api/v1'
       app_id_suffix:
         description: 'Android applicationId suffix (e.g. express_cairo) — fallback when package_id is empty'
         required: false
@@ -45,7 +45,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: infinityfree-deploy-courier-app
+  group: vps-deploy-courier-app-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -60,151 +60,48 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
 
       - name: Install npm dependencies
-        run: npm install --legacy-peer-deps --no-audit --no-fund
+        run: npm ci --legacy-peer-deps --no-audit --no-fund || npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Build web bundle for Production
         env:
           VITE_BASE_PATH: '/courier-app/'
+          VITE_API_BASE_URL: 'https://shipping-system.codix.uk/api/v1'
         run: npm run build
 
       - name: Verify dist/ build output & asset paths
         id: verify_dist
         run: |
           test -f dist/index.html
-          test -f dist/.htaccess
           test -d dist/assets
           if grep -qE '(src|href)="/(assets|src)/' dist/index.html; then
             echo "ERROR: Invalid root /assets/ or /src/ path found in dist/index.html"
-            cat dist/index.html
             exit 1
           fi
-          grep -qE '(src|href)="(\./|/courier-app/)assets/.*\.js"' dist/index.html
-          grep -qE '(src|href)="(\./|/courier-app/)assets/.*\.css"' dist/index.html
-          ls -la dist/
-          ls -la dist/assets/
-          cat dist/index.html
+          ls -la dist/ dist/assets/
 
-      - name: Upload dist/ to /shipping-system.codix.uk/htdocs/courier-app/ via LFTP
-        env:
-          FTP_SERVER: ${{ secrets.FTP_SERVER }}
-          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
-          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
-          FTP_DEST_DIR: '/shipping-system.codix.uk/htdocs/courier-app/'
+      - name: Setup SSH to VPS
         run: |
-          if [ -z "$FTP_SERVER" ] || [ -z "$FTP_USERNAME" ] || [ -z "$FTP_PASSWORD" ]; then
-            echo "ERROR: Missing FTP_SERVER, FTP_USERNAME, or FTP_PASSWORD GitHub secret."
-            exit 1
-          fi
+          sudo apt-get update -qq && sudo apt-get install -y -qq openssh-client rsync
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -p "${{ secrets.VPS_PORT:-22 }}" -H "${{ secrets.VPS_HOST }}" >> ~/.ssh/known_hosts
 
-          sudo apt-get update && sudo apt-get install -y lftp
-
-          TARGET_DIR="${FTP_DEST_DIR:-/shipping-system.codix.uk/htdocs/courier-app/}"
-          case "$TARGET_DIR" in
-            /*) ;;
-            *) TARGET_DIR="/${TARGET_DIR}" ;;
-          esac
-          case "$TARGET_DIR" in
-            */) ;;
-            *) TARGET_DIR="${TARGET_DIR}/" ;;
-          esac
-
-          echo "Deploying dist/ contents and .htaccess directly to $TARGET_DIR"
-
-          LFTP_OPTS="set cmd:fail-exit yes; set ftp:ssl-allow no; set ftp:passive-mode yes; set net:connection-limit 1; set net:timeout 30; set net:max-retries 5; set net:reconnect-interval-base 5; set net:reconnect-interval-multiplier 1;"
-
-          # Session 1: Ensure target directories exist
-          lftp -u "$FTP_USERNAME,$FTP_PASSWORD" "$FTP_SERVER" -e "
-            $LFTP_OPTS
-            mkdir -p -f $TARGET_DIR;
-            mkdir -p -f ${TARGET_DIR}assets;
-            bye;
-          "
-          sleep 3
-
-          # Session 2: List existing old files inside assets/ only
-          OLD_ASSETS=$(lftp -u "$FTP_USERNAME,$FTP_PASSWORD" "$FTP_SERVER" -e "
-            $LFTP_OPTS
-            cls -1a ${TARGET_DIR}assets/;
-            bye;
-          " | tr -d '\r' || true)
-          sleep 3
-
-          DELETE_CMDS=""
-          while IFS= read -r OLD_FILE; do
-            [ -z "$OLD_FILE" ] && continue
-            SAFE_BASE=$(basename "$OLD_FILE")
-            if [ -n "$SAFE_BASE" ] && [ "$SAFE_BASE" != "." ] && [ "$SAFE_BASE" != ".." ] && [ "$SAFE_BASE" != "assets" ]; then
-              DELETE_CMDS="${DELETE_CMDS}rm -f ${TARGET_DIR}assets/${SAFE_BASE}; "
-            fi
-          done <<< "$OLD_ASSETS"
-
-          # Session 3: Delete old files inside assets/ only, then upload ./dist/ and .htaccess
-          lftp -u "$FTP_USERNAME,$FTP_PASSWORD" "$FTP_SERVER" -e "
-            $LFTP_OPTS
-            set ftp:list-options -a;
-            ${DELETE_CMDS}
-            lcd dist;
-            cd $TARGET_DIR;
-            mirror -R --overwrite --verbose=1 --no-perms --no-umask --parallel=1 . .;
-            put -O $TARGET_DIR .htaccess;
-            bye;
-          "
-          sleep 3
-
-          echo "Verifying remote files inside $TARGET_DIR and ${TARGET_DIR}assets/..."
-
-          # Session 4: Verify target root directory
-          REMOTE_ROOT=$(lftp -u "$FTP_USERNAME,$FTP_PASSWORD" "$FTP_SERVER" -e "
-            $LFTP_OPTS
-            set ftp:list-options -a;
-            cls -1a $TARGET_DIR;
-            bye;
-          " | tr -d '\r')
-          echo "$REMOTE_ROOT"
-          sleep 3
-
-          # Session 5: Verify target assets/ directory
-          REMOTE_ASSETS=$(lftp -u "$FTP_USERNAME,$FTP_PASSWORD" "$FTP_SERVER" -e "
-            $LFTP_OPTS
-            cls -1a ${TARGET_DIR}assets/;
-            bye;
-          " | tr -d '\r')
-          echo "$REMOTE_ASSETS"
-
-          if ! echo "$REMOTE_ROOT" | grep -q "index.html"; then
-            echo "ERROR: index.html missing in $TARGET_DIR"
-            exit 1
-          fi
-
-          if ! echo "$REMOTE_ROOT" | grep -q "assets"; then
-            echo "ERROR: assets/ directory missing in $TARGET_DIR"
-            exit 1
-          fi
-
-          EXPECTED_ASSETS=$(grep -oE 'assets/[^"]+\.(js|css)' dist/index.html | sort -u | xargs -r -n1 basename)
-          if [ -z "$EXPECTED_ASSETS" ]; then
-            echo "ERROR: Could not extract JS/CSS asset filenames from dist/index.html"
-            exit 1
-          fi
-
-          MISSING=0
-          for FILE in $EXPECTED_ASSETS; do
-            if echo "$REMOTE_ASSETS" | grep -Fq "$FILE"; then
-              echo "Verified asset: $FILE"
-            else
-              echo "ERROR: Missing expected asset in ${TARGET_DIR}assets/: $FILE"
-              MISSING=1
-            fi
-          done
-
-          if [ "$MISSING" -ne 0 ]; then
-            exit 1
-          fi
-
-          echo "Verified: index.html and all matching JS/CSS assets exist in $TARGET_DIR"
-          exit 0
+      - name: Deploy dist/ to VPS (/var/www/shipping-system/courier-app/)
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+        run: |
+          PORT="${VPS_PORT:-22}"
+          TARGET="/var/www/shipping-system/courier-app"
+          rsync -az --delete -e "ssh -i ~/.ssh/id_ed25519 -p ${PORT}" \
+            dist/ "${VPS_USER}@${VPS_HOST}:${TARGET}/"
+          ssh -i ~/.ssh/id_ed25519 -p "${PORT}" "${VPS_USER}@${VPS_HOST}" \
+            "chown -R root:www-data ${TARGET} && find ${TARGET} -type d -exec chmod 755 {} \; && find ${TARGET} -type f -exec chmod 644 {} \;"
 
       - name: Upload Web dist/ Bundle Artifact
         if: always() && steps.verify_dist.outcome == 'success'
@@ -227,7 +124,7 @@ jobs:
           node-version: '22'
 
       - name: Install dependencies
-        run: npm ci || npm install
+        run: npm ci --legacy-peer-deps || npm install --legacy-peer-deps
 
       - name: Install ImageMagick / Pillow for 512x512 Play Store icon generation
         run: |
@@ -249,7 +146,7 @@ jobs:
 
           const rawSlug = (process.env.INPUT_TENANT_SLUG || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
           const rawAppName = (process.env.INPUT_APP_NAME || '').trim();
-          const rawApiBase = (process.env.INPUT_API_BASE_URL || '').trim().replace(/\/+$/, '');
+          const rawApiBase = (process.env.INPUT_API_BASE_URL || 'https://shipping-system.codix.uk/api/v1').trim().replace(/\/+$/, '');
           const rawPackageId = (process.env.INPUT_PACKAGE_ID || '').trim().toLowerCase();
           const rawSuffixSource = (process.env.INPUT_APP_ID_SUFFIX || rawSlug || '').trim().toLowerCase();
 
@@ -268,23 +165,14 @@ jobs:
           if (rawPackageId && /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/.test(rawPackageId)) {
             config.appId = rawPackageId;
           } else if (sanitizedSuffix) {
-            config.appId = `uk.codix.webstack.courier.${sanitizedSuffix}`;
+            config.appId = `uk.codix.shipping.courier.${sanitizedSuffix}`;
           }
 
-          // Update server.url with ?c=<tenant_slug>, or use local bundle if standalone api_base_url is supplied
-          if (rawApiBase) {
-            // Standalone APK/AAB build using bundled dist/ + VITE_API_BASE_URL
-            config.server = {
-              androidScheme: (config.server && config.server.androidScheme) || 'https',
-            };
-          } else if (rawSlug && config.server && config.server.url) {
-            const u = new URL(config.server.url);
-            u.searchParams.set('c', rawSlug);
-            config.server.url = u.toString();
-          }
+          config.server = {
+            androidScheme: (config.server && config.server.androidScheme) || 'https',
+          };
 
           fs.writeFileSync(configPath, JSON.stringify(config, null, 2) + '\n', 'utf8');
-          console.log('Updated capacitor.config.json:', JSON.stringify(config, null, 2));
 
           const baseFileName = rawSlug ? `webstack-courier-${rawSlug}` : 'webstack-courier';
           const outFile = process.env.GITHUB_OUTPUT;
@@ -354,7 +242,6 @@ jobs:
         run: |
           RES=android/app/src/main/res
           if ! ls $RES/mipmap-*/ic_launcher_background.* >/dev/null 2>&1; then
-            echo "No background image found, falling back to solid color"
             mkdir -p $RES/values
             cat > $RES/values/ic_launcher_bg_color.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
@@ -377,34 +264,56 @@ jobs:
           ./gradlew assembleRelease
 
       - name: Collect Release Artifacts (.aab, .apk, 512x512 Icon)
+        id: collect
         env:
           BASE_FILENAME: ${{ steps.whitelabel.outputs.base_filename }}
           TENANT_SLUG: ${{ steps.whitelabel.outputs.tenant_slug }}
         run: |
           mkdir -p release-artifacts
-
           AAB_SRC=$(find android/app/build/outputs/bundle/release -name '*.aab' | head -n 1)
           APK_SRC=$(find android/app/build/outputs/apk/release -name '*.apk' | head -n 1)
+          test -n "$AAB_SRC" && test -n "$APK_SRC"
 
-          if [ -z "$AAB_SRC" ]; then
-            echo "Error: Release .aab not found"
-            exit 1
-          fi
-          if [ -z "$APK_SRC" ]; then
-            echo "Error: Release .apk not found"
-            exit 1
-          fi
+          cp "$AAB_SRC" "release-artifacts/courier-release.aab"
+          cp "$APK_SRC" "release-artifacts/courier-release.apk"
 
-          cp "$AAB_SRC" "release-artifacts/${BASE_FILENAME}.aab"
-          cp "$APK_SRC" "release-artifacts/${BASE_FILENAME}.apk"
-
+          ICON_DEST="release-artifacts/playstore-512x512.png"
           if [ -n "$TENANT_SLUG" ] && [ -f "assets/playstore-icon-512-${TENANT_SLUG}.png" ]; then
-            cp "assets/playstore-icon-512-${TENANT_SLUG}.png" "release-artifacts/${BASE_FILENAME}-playstore-512x512.png"
+            cp "assets/playstore-icon-512-${TENANT_SLUG}.png" "$ICON_DEST"
           elif [ -f "assets/playstore-icon-512.png" ]; then
-            cp "assets/playstore-icon-512.png" "release-artifacts/${BASE_FILENAME}-playstore-512x512.png"
+            cp "assets/playstore-icon-512.png" "$ICON_DEST"
           fi
 
+          TENANT_DIR="${TENANT_SLUG:-default}"
+          echo "tenant_dir=${TENANT_DIR}" >> "$GITHUB_OUTPUT"
           ls -lh release-artifacts/
+
+      - name: Upload AAB & Icon to VPS (protected downloads directory)
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          TENANT_DIR: ${{ steps.collect.outputs.tenant_dir }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq openssh-client rsync
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -p "${VPS_PORT:-22}" -H "${VPS_HOST}" >> ~/.ssh/known_hosts
+
+          PORT="${VPS_PORT:-22}"
+          DEST="/var/www/shipping-system/downloads/tenants/${TENANT_DIR}"
+          ssh -i ~/.ssh/id_ed25519 -p "${PORT}" "${VPS_USER}@${VPS_HOST}" "mkdir -p ${DEST}"
+          rsync -az -e "ssh -i ~/.ssh/id_ed25519 -p ${PORT}" \
+            release-artifacts/courier-release.aab \
+            "${VPS_USER}@${VPS_HOST}:${DEST}/courier-release.aab"
+          if [ -f release-artifacts/playstore-512x512.png ]; then
+            rsync -az -e "ssh -i ~/.ssh/id_ed25519 -p ${PORT}" \
+              release-artifacts/playstore-512x512.png \
+              "${VPS_USER}@${VPS_HOST}:${DEST}/courier-playstore-512x512.png"
+          fi
+          ssh -i ~/.ssh/id_ed25519 -p "${PORT}" "${VPS_USER}@${VPS_HOST}" \
+            "chown -R www-data:www-data ${DEST} && chmod 750 ${DEST} && chmod 640 ${DEST}/*"
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
