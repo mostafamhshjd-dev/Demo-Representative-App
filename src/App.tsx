@@ -19,11 +19,14 @@ import {
   webstackApi,
 } from './config/api.js';
 import {
+  ActiveRouteStop,
+  ActiveRouteSummary,
   ActiveTab,
   BranchTarget,
   CourierProfile,
   CustodyParcel,
   CustodySummary,
+  DispatchOffer,
   GeoPoint,
   Language,
   MerchantReturnBatch,
@@ -42,9 +45,14 @@ import {
   normalizeShipment,
   normalizeTasksResponse,
 } from './utils/apiAdapters';
+import {
+  normalizeActiveRouteResponse,
+  normalizeDispatchOffersResponse,
+} from './utils/dispatchAdapters';
 import { t } from './i18n/translations';
 import { AppHeader } from './components/AppHeader';
 import { BottomNav } from './components/BottomNav';
+import { DispatchOfferModal } from './components/DispatchOfferModal';
 import { ToastBanner, ToastMessage } from './components/ToastBanner';
 import {
   OutcomeBottomSheet,
@@ -52,6 +60,7 @@ import {
 } from './components/OutcomeBottomSheet';
 import { LoginScreen } from './screens/LoginScreen';
 import { TasksScreen } from './screens/TasksScreen';
+import { ActiveRouteScreen } from './screens/ActiveRouteScreen';
 import { ShipmentDetailsScreen } from './screens/ShipmentDetailsScreen';
 import {
   PickupBatchScreen,
@@ -61,6 +70,17 @@ import { CustodyScreen } from './screens/CustodyScreen';
 import { SmartMapScreen } from './screens/SmartMapScreen';
 import { ProfileScreen } from './screens/ProfileScreen';
 import { startSilentLocationService } from './services/backgroundLocation';
+
+const DISPATCH_POLL_INTERVAL_MS = 4000;
+
+const EMPTY_ACTIVE_ROUTE: ActiveRouteSummary = {
+  totalStops: 0,
+  completedStops: 0,
+  remainingStops: 0,
+  totalDistanceKm: null,
+  totalCod: 0,
+  stops: [],
+};
 
 function playFeedbackChime() {
   try {
@@ -80,6 +100,36 @@ function playFeedbackChime() {
     gain.connect(ctx.destination);
     osc.start();
     osc.stop(ctx.currentTime + 0.22);
+  } catch {
+    // Ignore audio context autoplay restrictions
+  }
+}
+
+function playDispatchOfferAlert() {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const notes = [
+      { freq: 784, start: 0, dur: 0.14 },
+      { freq: 1046.5, start: 0.16, dur: 0.16 },
+      { freq: 1318.5, start: 0.34, dur: 0.24 },
+    ];
+    notes.forEach(({ freq, start, dur }) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, ctx.currentTime + start);
+      gain.gain.setValueAtTime(0.001, ctx.currentTime + start);
+      gain.gain.linearRampToValueAtTime(0.14, ctx.currentTime + start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + start + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime + start);
+      osc.stop(ctx.currentTime + start + dur + 0.02);
+    });
   } catch {
     // Ignore audio context autoplay restrictions
   }
@@ -159,6 +209,13 @@ export default function App() {
   const [tasksLoading, setTasksLoading] = useState(false);
   const [custodyLoading, setCustodyLoading] = useState(false);
 
+  const [dispatchOffers, setDispatchOffers] = useState<DispatchOffer[]>([]);
+  const [dispatchRespondingAction, setDispatchRespondingAction] = useState<
+    'accept' | 'reject' | null
+  >(null);
+  const [activeRoute, setActiveRoute] = useState<ActiveRouteSummary>(EMPTY_ACTIVE_ROUTE);
+  const [activeRouteLoading, setActiveRouteLoading] = useState(false);
+
   const [selectedShipment, setSelectedShipment] = useState<ShipmentTask | null>(null);
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [outcomeTarget, setOutcomeTarget] = useState<ShipmentTask | null>(null);
@@ -176,6 +233,11 @@ export default function App() {
   const tasksBaselineReadyRef = useRef<boolean>(false);
   const tasksInFlightRef = useRef<boolean>(false);
   const custodyInFlightRef = useRef<boolean>(false);
+  const dispatchOffersInFlightRef = useRef<boolean>(false);
+  const dispatchRespondInFlightRef = useRef<boolean>(false);
+  const activeRouteInFlightRef = useRef<boolean>(false);
+  const dismissedOfferIdsRef = useRef<Set<string>>(new Set());
+  const alertedOfferIdsRef = useRef<Set<string>>(new Set());
   const pendingTasksRefreshRef = useRef<boolean>(false);
   const pendingCustodyRefreshRef = useRef<boolean>(false);
   const confirmedReceivedTransferIdsRef = useRef<Set<string>>(new Set());
@@ -190,6 +252,7 @@ export default function App() {
   tenantBrandingRef.current = tenantBranding;
   const courierRef = useRef<CourierProfile>(courier);
   courierRef.current = courier;
+  const dispatchActiveRef = useRef<boolean>(false);
 
   const notify = useCallback(
     (text: string, variant: 'success' | 'info' | 'error' = 'success') => {
@@ -246,6 +309,12 @@ export default function App() {
     setSelectedShipment(null);
     setOutcomeTarget(null);
     setFocusedMapTaskId(null);
+    setDispatchOffers([]);
+    setDispatchRespondingAction(null);
+    setActiveRoute(EMPTY_ACTIVE_ROUTE);
+    dismissedOfferIdsRef.current.clear();
+    alertedOfferIdsRef.current.clear();
+    dispatchRespondInFlightRef.current = false;
     setCourier(DEMO_COURIER);
     setCustody({
       totalCodCash: 0,
@@ -564,7 +633,8 @@ export default function App() {
           parsed.branchMode !== undefined ||
           parsed.isSingleBranch !== undefined ||
           parsed.liveMapEnabled !== undefined ||
-          parsed.branchTransferEnabled !== undefined
+          parsed.branchTransferEnabled !== undefined ||
+          parsed.dispatchEnabled !== undefined
         ) {
           const cleanSlug = sanitizeTenantSlug(tenantSlug);
           setTenantBranding((prev) => {
@@ -577,6 +647,7 @@ export default function App() {
               ...(parsed.branchTransferEnabled !== undefined
                 ? { branchTransferEnabled: parsed.branchTransferEnabled }
                 : {}),
+              ...(parsed.dispatchEnabled !== undefined ? { dispatchEnabled: parsed.dispatchEnabled } : {}),
             };
             if (cleanSlug) {
               saveTenantBranding(cleanSlug, nextBranding);
@@ -593,7 +664,8 @@ export default function App() {
           parsed.branchMode !== undefined ||
           parsed.isSingleBranch !== undefined ||
           parsed.liveMapEnabled !== undefined ||
-          parsed.branchTransferEnabled !== undefined
+          parsed.branchTransferEnabled !== undefined ||
+          parsed.dispatchEnabled !== undefined
         ) {
           setCourier((prev) => {
             const nextCourier: CourierProfile = {
@@ -608,6 +680,7 @@ export default function App() {
               ...(parsed.branchTransferEnabled !== undefined
                 ? { branchTransferEnabled: parsed.branchTransferEnabled }
                 : {}),
+              ...(parsed.dispatchEnabled !== undefined ? { dispatchEnabled: parsed.dispatchEnabled } : {}),
             };
             if (
               (parsed.branchName && parsed.branchName !== prev.branch) ||
@@ -615,7 +688,8 @@ export default function App() {
               parsed.branchMode !== prev.branchMode ||
               parsed.isSingleBranch !== prev.isSingleBranch ||
               parsed.liveMapEnabled !== prev.liveMapEnabled ||
-              parsed.branchTransferEnabled !== prev.branchTransferEnabled
+              parsed.branchTransferEnabled !== prev.branchTransferEnabled ||
+              parsed.dispatchEnabled !== prev.dispatchEnabled
             ) {
               saveAuthSession(getAuthToken(), nextCourier, false);
             }
@@ -693,6 +767,38 @@ export default function App() {
           pendingCustodyRefreshRef.current = false;
           void loadCustody({ silent: true });
         }
+      }
+    },
+    [lang, notify]
+  );
+
+  // Fetch Active Route from GET /courier/active_route.php (strictly for single_map + dispatch_enabled)
+  const loadActiveRoute = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (!dispatchActiveRef.current) return;
+      if (activeRouteInFlightRef.current) return;
+      const silent = Boolean(options?.silent);
+      activeRouteInFlightRef.current = true;
+      if (!silent) setActiveRouteLoading(true);
+      try {
+        const raw = await webstackApi.getActiveRoute();
+        const parsed = normalizeActiveRouteResponse(raw);
+        setActiveRoute(parsed);
+        if (parsed.currencySymbol) {
+          setApiCurrencySymbol((prev) => prev || parsed.currencySymbol || '');
+        }
+      } catch (err) {
+        if (!silent && (err as { status?: number })?.status !== 401) {
+          notify(
+            lang === 'ar'
+              ? 'تعذر تحديث خط السير النشط حالياً'
+              : 'Could not refresh active route right now',
+            'error'
+          );
+        }
+      } finally {
+        activeRouteInFlightRef.current = false;
+        if (!silent) setActiveRouteLoading(false);
       }
     },
     [lang, notify]
@@ -1066,6 +1172,9 @@ export default function App() {
       lastSyncAtRef.current = Date.now();
       loadTasks({ silent: true, queueIfBusy: true });
       loadCustody({ silent: true, queueIfBusy: true });
+      if (dispatchActiveRef.current) {
+        loadActiveRoute({ silent: true });
+      }
     } catch (err) {
       const msg =
         err instanceof Error && err.message
@@ -1157,6 +1266,9 @@ export default function App() {
       );
       loadTasks({ silent: true });
       loadCustody({ silent: true });
+      if (dispatchActiveRef.current) {
+        loadActiveRoute({ silent: true });
+      }
     } catch (err) {
       const msg =
         err instanceof Error && err.message
@@ -1232,14 +1344,248 @@ export default function App() {
     () => resolveTenantCapabilities(tenantBranding, courier),
     [tenantBranding, courier]
   );
+  dispatchActiveRef.current = tenantCaps.instantDispatchActive;
 
-  // Redirect away from map tab automatically if live_map_enabled is false (e.g. 'single' mode)
+  // Redirect away from map or route tabs automatically if disabled for this tenant
   useEffect(() => {
     if (!tenantCaps.liveMapEnabled && activeTab === 'map') {
       setActiveTab('tasks');
       setFocusedMapTaskId(null);
     }
-  }, [tenantCaps.liveMapEnabled, activeTab]);
+    if (!tenantCaps.instantDispatchActive && activeTab === 'route') {
+      setActiveTab('tasks');
+    }
+  }, [tenantCaps.liveMapEnabled, tenantCaps.instantDispatchActive, activeTab]);
+
+  // Strict Instant Dispatch mode (ONLY single_map + dispatch_enabled === true):
+  // - Polls GET /api/v1/courier/dispatch_offers.php every 4 seconds while authenticated, online, and visible
+  // - Stops immediately when offline, in background, or outside dispatch mode
+  // - Plays distinct alert sound + vibration pattern when a brand new offer arrives
+  useEffect(() => {
+    if (!isAuthenticated || !tenantCaps.instantDispatchActive) {
+      setDispatchOffers([]);
+      setDispatchRespondingAction(null);
+      setActiveRoute(EMPTY_ACTIVE_ROUTE);
+      return;
+    }
+
+    // Load active route once on entering dispatch mode while visible & online
+    if (isOnline && (typeof document === 'undefined' || !document.hidden)) {
+      void loadActiveRoute({ silent: false });
+    }
+
+    if (!isOnline) {
+      return;
+    }
+
+    let timer: number | null = null;
+
+    const pollDispatchOffers = async () => {
+      if (dispatchOffersInFlightRef.current) return;
+      if (dispatchRespondInFlightRef.current) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+      dispatchOffersInFlightRef.current = true;
+      try {
+        const raw = await webstackApi.getDispatchOffers();
+        const incoming = normalizeDispatchOffersResponse(raw);
+        const now = Date.now();
+        const validOffers = incoming.filter(
+          (offer) =>
+            !dismissedOfferIdsRef.current.has(offer.id) &&
+            offer.expiresAtMs > now + 500
+        );
+
+        let hasBrandNew = false;
+        validOffers.forEach((offer) => {
+          if (!alertedOfferIdsRef.current.has(offer.id)) {
+            alertedOfferIdsRef.current.add(offer.id);
+            hasBrandNew = true;
+          }
+        });
+
+        if (hasBrandNew) {
+          try {
+            if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+              navigator.vibrate([220, 100, 220, 100, 320]);
+            }
+          } catch {
+            // Ignore vibration restrictions
+          }
+          if (soundEnabledRef.current) {
+            playDispatchOfferAlert();
+          }
+        }
+
+        setDispatchOffers((prev) => {
+          // Keep currently shown offer stable until dismissed/expired, updating queue in order
+          const byId = new Map<string, DispatchOffer>();
+          validOffers.forEach((o) => byId.set(o.id, o));
+          if (prev.length > 0 && byId.has(prev[0].id)) {
+            const first = prev[0];
+            const rest = validOffers.filter((o) => o.id !== first.id);
+            return [first, ...rest];
+          }
+          return validOffers;
+        });
+      } catch {
+        // Silent retry on next 4s interval; 401 is handled globally by apiRequest
+      } finally {
+        dispatchOffersInFlightRef.current = false;
+      }
+    };
+
+    const stopTimer = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
+
+    const startTimer = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        stopTimer();
+        return;
+      }
+      if (timer !== null) return;
+      timer = window.setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) {
+          stopTimer();
+          return;
+        }
+        void pollDispatchOffers();
+      }, DISPATCH_POLL_INTERVAL_MS);
+    };
+
+    if (typeof document === 'undefined' || !document.hidden) {
+      void pollDispatchOffers();
+      startTimer();
+    }
+
+    const onVisibility = () => {
+      if (document.hidden) {
+        stopTimer();
+      } else {
+        void pollDispatchOffers();
+        startTimer();
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      stopTimer();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [isAuthenticated, tenantCaps.instantDispatchActive, isOnline, loadActiveRoute]);
+
+  const handleRespondDispatchOffer = useCallback(
+    async (offer: DispatchOffer, action: 'accept' | 'reject') => {
+      if (dispatchRespondInFlightRef.current) return;
+      dispatchRespondInFlightRef.current = true;
+      setDispatchRespondingAction(action);
+
+      try {
+        await webstackApi.respondDispatchOffer({
+          offer_id: offer.id,
+          action,
+          lat: courierLocation.lat,
+          lng: courierLocation.lng,
+          ...(offer.shipmentIds.length === 1 ? { shipment_id: offer.shipmentIds[0] } : {}),
+        });
+
+        dismissedOfferIdsRef.current.add(offer.id);
+        setDispatchOffers((prev) => prev.filter((item) => item.id !== offer.id));
+
+        if (action === 'accept') {
+          if (soundEnabledRef.current) playFeedbackChime();
+          notify(t(lang, 'dispatchOfferAcceptedToast'), 'success');
+          setSelectedShipment(null);
+          setActiveTab('route');
+          void loadActiveRoute({ silent: false });
+          void loadTasks({ silent: true, queueIfBusy: true });
+        } else {
+          notify(t(lang, 'dispatchOfferRejectedToast'), 'info');
+        }
+      } catch (err) {
+        const status =
+          (err as { status?: number; code?: number })?.status ??
+          (err as { code?: number })?.code;
+        if (status === 409) {
+          dismissedOfferIdsRef.current.add(offer.id);
+          setDispatchOffers((prev) => prev.filter((item) => item.id !== offer.id));
+          notify(t(lang, 'dispatchOfferTaken'), 'error');
+        } else {
+          const msg =
+            err instanceof Error && err.message
+              ? err.message
+              : lang === 'ar'
+                ? 'تعذر إرسال الرد على العرض، حاول مرة أخرى'
+                : 'Could not send offer response, please retry';
+          notify(msg, 'error');
+        }
+      } finally {
+        dispatchRespondInFlightRef.current = false;
+        setDispatchRespondingAction(null);
+      }
+    },
+    [courierLocation.lat, courierLocation.lng, lang, loadActiveRoute, loadTasks, notify]
+  );
+
+  const handleExpireDispatchOffer = useCallback(
+    (offer: DispatchOffer) => {
+      dismissedOfferIdsRef.current.add(offer.id);
+      setDispatchOffers((prev) => prev.filter((item) => item.id !== offer.id));
+      notify(t(lang, 'dispatchOfferExpiredToast'), 'info');
+    },
+    [lang, notify]
+  );
+
+  const handleOpenRouteStopOnMap = useCallback(
+    (stop: ActiveRouteStop) => {
+      if (!tenantCaps.liveMapEnabled) return;
+      if (stop.lat === null || stop.lng === null) {
+        notify(
+          lang === 'ar'
+            ? 'لا تتوفر إحداثيات موقع لهذه الوقفة حالياً'
+            : 'No location coordinates available for this stop yet',
+          'info'
+        );
+        return;
+      }
+      setSelectedShipment(null);
+      setFocusedMapTaskId(stop.shipmentTask.id);
+      setActiveTab('map');
+    },
+    [lang, notify, tenantCaps.liveMapEnabled]
+  );
+
+  const handleUpdateRouteStopStatus = useCallback(
+    (shipment: ShipmentTask, stop: ActiveRouteStop) => {
+      if (stop.stopType === 'pickup') {
+        void handleOpenShipmentDetails(shipment);
+        return;
+      }
+      setOutcomeTarget(shipment);
+    },
+    [handleOpenShipmentDetails]
+  );
+
+  const handleRefreshActiveRoute = useCallback(() => {
+    if (activeRouteInFlightRef.current) return;
+    const now = Date.now();
+    if (now - lastManualRefreshAtRef.current < 3000) return;
+    lastManualRefreshAtRef.current = now;
+    setRefreshCooldown(true);
+    if (cooldownTimerRef.current !== null) {
+      window.clearTimeout(cooldownTimerRef.current);
+    }
+    cooldownTimerRef.current = window.setTimeout(() => {
+      setRefreshCooldown(false);
+      cooldownTimerRef.current = null;
+    }, 3000);
+    void loadActiveRoute({ silent: false });
+  }, [loadActiveRoute]);
 
   const handleOpenTaskOnMap = useCallback(
     (task: ShipmentTask) => {
@@ -1498,17 +1844,32 @@ export default function App() {
     merchantReturnBatches.length +
     visibleTransferHandoffs.length;
 
+  const mapTasks = useMemo(() => {
+    if (!tenantCaps.instantDispatchActive || activeRoute.stops.length === 0) {
+      return tasks;
+    }
+    const existingIds = new Set(tasks.map((item) => item.id));
+    const extras = activeRoute.stops
+      .filter((stop) => !stop.isCompleted && !existingIds.has(stop.shipmentTask.id))
+      .map((stop) => stop.shipmentTask);
+    return extras.length > 0 ? [...tasks, ...extras] : tasks;
+  }, [tenantCaps.instantDispatchActive, activeRoute.stops, tasks]);
+
+  const activeOffer = tenantCaps.instantDispatchActive ? dispatchOffers[0] || null : null;
+
   const headerTitle = selectedShipment
     ? selectedShipment.category === 'pickup'
       ? t(lang, 'titlePickupBatch')
       : t(lang, 'titleDetails')
     : activeTab === 'tasks'
       ? t(lang, 'titleTasks')
-      : activeTab === 'map' && tenantCaps.liveMapEnabled
-        ? t(lang, 'titleMap')
-        : activeTab === 'custody'
-          ? t(lang, 'titleCustody')
-          : t(lang, 'titleProfile');
+      : activeTab === 'route' && tenantCaps.instantDispatchActive
+        ? t(lang, 'titleRoute')
+        : activeTab === 'map' && tenantCaps.liveMapEnabled
+          ? t(lang, 'titleMap')
+          : activeTab === 'custody'
+            ? t(lang, 'titleCustody')
+            : t(lang, 'titleProfile');
 
   return (
     <div className="min-h-dvh w-full bg-surface text-on-surface flex flex-col overflow-x-hidden">
@@ -1578,9 +1939,21 @@ export default function App() {
             onOpenMerchantReturnOnMap={handleOpenMerchantReturnOnMap}
             onDeliverMerchantReturnBatch={handleDeliverMerchantReturnBatch}
           />
+        ) : activeTab === 'route' && tenantCaps.instantDispatchActive ? (
+          <ActiveRouteScreen
+            route={activeRoute}
+            currencySymbol={activeCurrencySymbol}
+            lang={lang}
+            isOnline={isOnline}
+            loading={activeRouteLoading}
+            refreshCooldown={refreshCooldown}
+            onRefresh={handleRefreshActiveRoute}
+            onOpenOnMap={handleOpenRouteStopOnMap}
+            onUpdateStatus={handleUpdateRouteStopStatus}
+          />
         ) : activeTab === 'map' && tenantCaps.liveMapEnabled ? (
           <SmartMapScreen
-            tasks={tasks}
+            tasks={mapTasks}
             merchantReturnBatches={merchantReturnBatches}
             transferHandoffs={visibleTransferHandoffs}
             branchTarget={tenantCaps.branchTransferEnabled ? branchTarget : null}
@@ -1632,14 +2005,31 @@ export default function App() {
           lang={lang}
           pendingCount={pendingTaskCount}
           liveMapEnabled={tenantCaps.liveMapEnabled}
+          dispatchActive={tenantCaps.instantDispatchActive}
+          activeRouteCount={activeRoute.remainingStops}
           onChange={(tab) => {
             setSelectedShipment(null);
             setActiveTab(tab);
+            if (tab === 'route' && tenantCaps.instantDispatchActive) {
+              void loadActiveRoute({ silent: activeRoute.stops.length > 0 });
+            }
           }}
         />
       )}
 
-      {/* Shared Record Delivery Outcome Bottom Sheet (accessible from Shipment Details & Smart Map Live Navigation) */}
+      {/* Talabat-style Instant Dispatch Offer Popup (ONLY single_map + dispatch_enabled) */}
+      {tenantCaps.instantDispatchActive && (
+        <DispatchOfferModal
+          offer={activeOffer}
+          currencySymbol={activeCurrencySymbol}
+          lang={lang}
+          submittingAction={dispatchRespondingAction}
+          onRespond={handleRespondDispatchOffer}
+          onExpire={handleExpireDispatchOffer}
+        />
+      )}
+
+      {/* Shared Record Delivery Outcome Bottom Sheet (accessible from Shipment Details, Active Route & Smart Map Live Navigation) */}
       <OutcomeBottomSheet
         open={Boolean(outcomeTarget)}
         shipment={outcomeTarget}

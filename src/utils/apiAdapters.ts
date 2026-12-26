@@ -175,7 +175,8 @@ export function extractAuthPayload(raw: AnyRecord): {
         normalizedBranding.branchMode !== undefined ||
         normalizedBranding.liveMapEnabled !== undefined ||
         normalizedBranding.branchTransferEnabled !== undefined ||
-        normalizedBranding.isSingleBranch !== undefined)) ||
+        normalizedBranding.isSingleBranch !== undefined ||
+        normalizedBranding.dispatchEnabled !== undefined)) ||
     Object.keys(modeFlags).length > 0
       ? {
           ...(normalizedBranding || { slug: tenantSlug || '', name: '' }),
@@ -1253,6 +1254,7 @@ export function normalizeTasksResponse(raw: AnyRecord): {
   isSingleBranch?: boolean;
   liveMapEnabled?: boolean;
   branchTransferEnabled?: boolean;
+  dispatchEnabled?: boolean;
 } {
   const payload = raw?.data ?? raw ?? {};
   const collected: ShipmentTask[] = [];

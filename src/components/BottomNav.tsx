@@ -1,5 +1,5 @@
 import React from 'react';
-import { ClipboardList, Compass, UserCheck, Wallet } from 'lucide-react';
+import { ClipboardList, Compass, Route, UserCheck, Wallet } from 'lucide-react';
 import { ActiveTab, Language } from '../types/courier';
 import { t } from '../i18n/translations';
 
@@ -8,6 +8,8 @@ interface BottomNavProps {
   lang: Language;
   pendingCount?: number;
   liveMapEnabled?: boolean;
+  dispatchActive?: boolean;
+  activeRouteCount?: number;
   onChange: (tab: ActiveTab) => void;
 }
 
@@ -16,6 +18,8 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   lang,
   pendingCount = 0,
   liveMapEnabled = true,
+  dispatchActive = false,
+  activeRouteCount = 0,
   onChange,
 }) => {
   const allItems: Array<{ id: ActiveTab; label: string; icon: React.ReactNode; badge?: number }> = [
@@ -25,6 +29,16 @@ export const BottomNav: React.FC<BottomNavProps> = ({
       icon: <ClipboardList className="w-5 h-5" />,
       badge: pendingCount > 0 ? pendingCount : undefined,
     },
+    ...(dispatchActive
+      ? [
+          {
+            id: 'route' as ActiveTab,
+            label: t(lang, 'navRoute'),
+            icon: <Route className="w-5 h-5" />,
+            badge: activeRouteCount > 0 ? activeRouteCount : undefined,
+          },
+        ]
+      : []),
     {
       id: 'map',
       label: t(lang, 'navMap'),
@@ -42,17 +56,19 @@ export const BottomNav: React.FC<BottomNavProps> = ({
     },
   ];
   const items = liveMapEnabled ? allItems : allItems.filter((item) => item.id !== 'map');
+  const gridColsClass =
+    items.length === 5
+      ? 'grid-cols-5'
+      : items.length === 3
+        ? 'grid-cols-3'
+        : 'grid-cols-4';
 
   return (
     <nav
       aria-label="Bottom Navigation"
       className="fixed bottom-0 inset-x-0 z-40 pb-safe bg-surface-container-low/95 backdrop-blur-xl border-t border-outline-variant/30 shadow-[0_-8px_28px_rgba(0,0,0,0.25)]"
     >
-      <div
-        className={`max-w-2xl mx-auto grid ${
-          items.length === 3 ? 'grid-cols-3' : 'grid-cols-4'
-        } items-center h-17 px-2`}
-      >
+      <div className={`max-w-2xl mx-auto grid ${gridColsClass} items-center h-17 px-1.5`}>
         {items.map((item) => {
           const isActive = activeTab === item.id;
           return (

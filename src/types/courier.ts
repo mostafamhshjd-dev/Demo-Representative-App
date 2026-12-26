@@ -1,6 +1,6 @@
 export type Language = 'ar' | 'en';
 export type ThemeMode = 'dark' | 'light';
-export type ActiveTab = 'tasks' | 'map' | 'custody' | 'profile';
+export type ActiveTab = 'tasks' | 'route' | 'map' | 'custody' | 'profile';
 export type TaskCategory =
   | 'delivery'
   | 'pickup'
@@ -27,6 +27,7 @@ export interface CourierProfile {
   isSingleBranch?: boolean;
   liveMapEnabled?: boolean;
   branchTransferEnabled?: boolean;
+  dispatchEnabled?: boolean;
   deliveryRate: number;
   deliveryRateDelta: string;
   completedToday: number;
@@ -265,5 +266,80 @@ export interface TenantBranding {
   isSingleBranch?: boolean;
   liveMapEnabled?: boolean;
   branchTransferEnabled?: boolean;
+  dispatchEnabled?: boolean;
 }
 
+export type DispatchOfferType = 'new' | 'addon';
+
+export interface DispatchOfferOrderItem {
+  id: string;
+  trackingNumber?: string;
+  customerName?: string;
+  address?: string;
+  itemsSummary?: string;
+  codAmount: number;
+  itemsCount?: number;
+}
+
+export interface DispatchOffer {
+  id: string;
+  offerType: DispatchOfferType;
+  offerTypeLabel?: string;
+  merchantName: string;
+  merchantAddress: string;
+  merchantLat: number | null;
+  merchantLng: number | null;
+  distanceToMerchantKm: number | null;
+  ordersCount: number;
+  itemsSummary: string;
+  totalCod: number;
+  maxGapKm: number;
+  expiresAtMs: number;
+  ttlSeconds: number;
+  currencySymbol?: string;
+  shipmentIds: string[];
+  orders: DispatchOfferOrderItem[];
+}
+
+export type LocationAccuracyLevel = 'exact' | 'area' | 'governorate';
+
+export interface ActiveRouteStop {
+  id: string;
+  shipmentId: string;
+  trackingNumber: string;
+  stopOrder: number;
+  stopType: 'pickup' | 'delivery' | 'return';
+  customerName: string;
+  customerPhone: string;
+  merchantName: string;
+  address: string;
+  district: string;
+  itemsSummary: string;
+  itemsCount: number;
+  codAmount: number;
+  shippingFee?: number;
+  isPrepaid: boolean;
+  locationAccuracy: LocationAccuracyLevel;
+  distanceFromPrevKm: number | null;
+  lat: number | null;
+  lng: number | null;
+  status: string;
+  statusId?: number | null;
+  statusLabel?: string;
+  isCompleted: boolean;
+  currencySymbol?: string;
+  notes?: string;
+  shipmentTask: ShipmentTask;
+}
+
+export interface ActiveRouteSummary {
+  routeId?: string;
+  status?: string;
+  totalStops: number;
+  completedStops: number;
+  remainingStops: number;
+  totalDistanceKm: number | null;
+  totalCod: number;
+  currencySymbol?: string;
+  stops: ActiveRouteStop[];
+}

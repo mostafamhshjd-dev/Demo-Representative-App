@@ -234,6 +234,7 @@ export function extractTenantModeFlags(...sources) {
   let isSingleBranch;
   let liveMapEnabled;
   let branchTransferEnabled;
+  let dispatchEnabled;
 
   const inspect = (obj) => {
     if (!obj || typeof obj !== 'object') return;
@@ -249,6 +250,11 @@ export function extractTenantModeFlags(...sources) {
     if (branchTransferEnabled === undefined) {
       branchTransferEnabled = parseOptionalBoolean(
         obj.branch_transfer_enabled ?? obj.branchTransferEnabled
+      );
+    }
+    if (dispatchEnabled === undefined) {
+      dispatchEnabled = parseOptionalBoolean(
+        obj.dispatch_enabled ?? obj.dispatchEnabled ?? obj.instant_dispatch_enabled
       );
     }
   };
@@ -269,6 +275,7 @@ export function extractTenantModeFlags(...sources) {
     ...(isSingleBranch !== undefined ? { isSingleBranch } : {}),
     ...(liveMapEnabled !== undefined ? { liveMapEnabled } : {}),
     ...(branchTransferEnabled !== undefined ? { branchTransferEnabled } : {}),
+    ...(dispatchEnabled !== undefined ? { dispatchEnabled } : {}),
   };
 }
 
@@ -280,6 +287,7 @@ export function resolveTenantCapabilities(branding, profile) {
   const rawSingle = branding?.isSingleBranch ?? profile?.isSingleBranch;
   const rawLiveMap = branding?.liveMapEnabled ?? profile?.liveMapEnabled;
   const rawTransfer = branding?.branchTransferEnabled ?? profile?.branchTransferEnabled;
+  const rawDispatch = branding?.dispatchEnabled ?? profile?.dispatchEnabled;
 
   const isSingleBranch =
     typeof rawSingle === 'boolean'
@@ -309,11 +317,20 @@ export function resolveTenantCapabilities(branding, profile) {
     branchMode ||
     (isSingleBranch ? (liveMapEnabled ? 'single_map' : 'single') : 'multi');
 
+  // Strict activation guard: instant dispatch mode runs ONLY when branch_mode === 'single_map' && dispatch_enabled === true
+  const dispatchEnabled = rawDispatch === true;
+  const instantDispatchActive =
+    branding?.branchMode === 'single_map'
+      ? branding?.dispatchEnabled === true
+      : effectiveMode === 'single_map' && dispatchEnabled;
+
   return {
     branchMode: effectiveMode,
     isSingleBranch,
     liveMapEnabled,
     branchTransferEnabled,
+    dispatchEnabled,
+    instantDispatchActive,
     showBranchLabel: !isSingleBranch,
   };
 }
@@ -652,7 +669,8 @@ export async function fetchTenantBranding(slug) {
     normalized.branchMode === undefined &&
     normalized.liveMapEnabled === undefined &&
     normalized.branchTransferEnabled === undefined &&
-    normalized.isSingleBranch === undefined
+    normalized.isSingleBranch === undefined &&
+    normalized.dispatchEnabled === undefined
   ) {
     return null;
   }
@@ -760,5 +778,21 @@ export const webstackApi = {
     apiRequest('/courier/location.php', {
       method: 'POST',
       body: coords,
+    }),
+
+  getDispatchOffers: () =>
+    apiRequest('/courier/dispatch_offers.php', {
+      method: 'GET',
+    }),
+
+  respondDispatchOffer: (payload) =>
+    apiRequest('/courier/dispatch_respond.php', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  getActiveRoute: () =>
+    apiRequest('/courier/active_route.php', {
+      method: 'GET',
     }),
 };
