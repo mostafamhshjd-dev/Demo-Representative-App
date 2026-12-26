@@ -254,6 +254,26 @@ export function normalizeDispatchOffersResponse(raw: unknown): DispatchOffer[] {
           o.cluster_radius_km
       ) ?? 10;
 
+    const firstRawOrder =
+      rawOrders.find((x): x is AnyRecord => Boolean(x && typeof x === 'object')) || {};
+    const generalArea = pickStr(
+      o.general_area,
+      o.area_name,
+      o.zone_name,
+      o.district,
+      o.region,
+      o.city,
+      o.governorate,
+      merchantObj.area_name,
+      merchantObj.zone_name,
+      merchantObj.city,
+      firstRawOrder.general_area,
+      firstRawOrder.area_name,
+      firstRawOrder.zone_name,
+      firstRawOrder.district,
+      firstRawOrder.city
+    );
+
     normalized.push({
       id,
       offerType: normalizeOfferType(o),
@@ -285,6 +305,7 @@ export function normalizeDispatchOffersResponse(raw: unknown): DispatchOffer[] {
           o.pickup_distance_km ??
           o.distance_km
       ),
+      generalArea: generalArea || undefined,
       ordersCount,
       itemsSummary: directSummary || ordersSummaryFallback,
       totalCod,
@@ -492,12 +513,76 @@ export function normalizeActiveRouteResponse(raw: unknown): ActiveRouteSummary {
       shipmentObj.customer_phone,
       s.merchant_phone
     );
+    const merchantObj =
+      s.merchant && typeof s.merchant === 'object' ? (s.merchant as AnyRecord) : {};
     const merchantName = pickStr(
       s.merchant_name,
       s.store_name,
       s.sender_name,
+      merchantObj.name,
+      merchantObj.store_name,
       shipmentObj.merchant_name
     );
+    const merchantAddress = pickStr(
+      s.merchant_address,
+      s.pickup_address,
+      s.store_address,
+      s.sender_address,
+      merchantObj.address,
+      shipmentObj.merchant_address,
+      stopType === 'pickup' ? s.address : ''
+    );
+    const merchantPhone = pickStr(
+      s.merchant_phone,
+      s.store_phone,
+      s.pickup_phone,
+      merchantObj.phone,
+      shipmentObj.merchant_phone
+    );
+    const merchantLat = toFiniteNumber(
+      s.merchant_lat ??
+        s.pickup_lat ??
+        s.store_lat ??
+        merchantObj.lat ??
+        merchantObj.latitude ??
+        (stopType === 'pickup' ? lat : null)
+    );
+    const merchantLng = toFiniteNumber(
+      s.merchant_lng ??
+        s.pickup_lng ??
+        s.store_lng ??
+        merchantObj.lng ??
+        merchantObj.longitude ??
+        (stopType === 'pickup' ? lng : null)
+    );
+    const merchantDistanceKm = toFiniteNumber(
+      s.distance_to_merchant_km ??
+        s.merchant_distance_km ??
+        s.pickup_distance_km ??
+        (stopType === 'pickup' ? s.distance_km : null)
+    );
+    const pickedUpFlag =
+      s.picked_up === true ||
+      s.picked_up === 1 ||
+      s.picked_up === '1' ||
+      s.is_picked_up === true ||
+      s.is_picked_up === 1 ||
+      s.picked_up_from_merchant === true ||
+      s.picked_up_from_merchant === 1 ||
+      Boolean(s.picked_up_at) ||
+      Boolean(shipmentObj.picked_up_at);
+    const isPickedUpFromMerchant =
+      pickedUpFlag ||
+      isCompleted ||
+      status === 'picked_up' ||
+      status === 'out_for_delivery' ||
+      status === 'in_transit' ||
+      status === 'on_the_way' ||
+      status === 'en_route_to_customer' ||
+      status === 'heading_to_customer' ||
+      status === 'partial_return' ||
+      (statusId !== null && [5, 7, 8, 9, 10, 11].includes(statusId));
+
     const address = pickStr(
       s.address,
       s.delivery_address,
@@ -505,7 +590,15 @@ export function normalizeActiveRouteResponse(raw: unknown): ActiveRouteSummary {
       s.full_address,
       shipmentObj.address
     );
-    const district = pickStr(s.district, s.area_name, s.zone_name, s.city, shipmentObj.city);
+    const district = pickStr(
+      s.general_area,
+      s.district,
+      s.area_name,
+      s.zone_name,
+      s.city,
+      s.governorate,
+      shipmentObj.city
+    );
     const stopCurrency = pickStr(s.currency_symbol, s.currency, currencySymbol) || undefined;
     const notes = pickStr(s.notes, s.delivery_notes, shipmentObj.notes) || undefined;
     const distanceFromPrevKm = toFiniteNumber(
@@ -550,6 +643,12 @@ export function normalizeActiveRouteResponse(raw: unknown): ActiveRouteSummary {
       customerName: customerName || merchantName || trackingNumber,
       customerPhone,
       merchantName,
+      merchantAddress: merchantAddress || undefined,
+      merchantPhone: merchantPhone || undefined,
+      merchantLat,
+      merchantLng,
+      merchantDistanceKm,
+      isPickedUpFromMerchant,
       address,
       district,
       itemsSummary,

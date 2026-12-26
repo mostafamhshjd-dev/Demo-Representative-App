@@ -290,6 +290,7 @@ export interface DispatchOffer {
   merchantLat: number | null;
   merchantLng: number | null;
   distanceToMerchantKm: number | null;
+  generalArea?: string;
   ordersCount: number;
   itemsSummary: string;
   totalCod: number;
@@ -312,6 +313,12 @@ export interface ActiveRouteStop {
   customerName: string;
   customerPhone: string;
   merchantName: string;
+  merchantAddress?: string;
+  merchantPhone?: string;
+  merchantLat?: number | null;
+  merchantLng?: number | null;
+  merchantDistanceKm?: number | null;
+  isPickedUpFromMerchant: boolean;
   address: string;
   district: string;
   itemsSummary: string;

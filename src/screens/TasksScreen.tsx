@@ -57,6 +57,7 @@ interface TasksScreenProps {
   liveMapEnabled?: boolean;
   branchTransferEnabled?: boolean;
   showBranchLabel?: boolean;
+  singleMapDeliveryMode?: boolean;
   lang: Language;
   onRefresh: () => void;
   onSelectShipment: (shipment: ShipmentTask) => void;
@@ -100,6 +101,7 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({
   liveMapEnabled = true,
   branchTransferEnabled = true,
   showBranchLabel = true,
+  singleMapDeliveryMode = false,
   lang,
   onRefresh,
   onSelectShipment,
@@ -121,10 +123,15 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({
       (item) => item.category !== 'returns' && !isDeliveryCompleted(item)
     );
     const deliveryCount = active.filter((i) => i.category === 'delivery').length;
-    const pickupCount = active.filter((i) => i.category === 'pickup').length;
-    const branchTransfersCount = branchTransferEnabled ? transferHandoffs.length : 0;
-    const merchantReturnTasksCount = active.filter((i) => i.category === 'merchant_returns').length;
-    const merchantReturnsCount = merchantReturnBatches.length + merchantReturnTasksCount;
+    const pickupCount = singleMapDeliveryMode ? 0 : active.filter((i) => i.category === 'pickup').length;
+    const branchTransfersCount =
+      !singleMapDeliveryMode && branchTransferEnabled ? transferHandoffs.length : 0;
+    const merchantReturnTasksCount = singleMapDeliveryMode
+      ? 0
+      : active.filter((i) => i.category === 'merchant_returns').length;
+    const merchantReturnsCount = singleMapDeliveryMode
+      ? 0
+      : merchantReturnBatches.length + merchantReturnTasksCount;
     return {
       delivery: deliveryCount,
       pickup: pickupCount,
@@ -133,17 +140,22 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({
       totalRemaining:
         deliveryCount + pickupCount + branchTransfersCount + merchantReturnsCount,
     };
-  }, [tasks, merchantReturnBatches, transferHandoffs, branchTransferEnabled]);
+  }, [tasks, merchantReturnBatches, transferHandoffs, branchTransferEnabled, singleMapDeliveryMode]);
 
-  // Leave branch_transfer tab automatically if branchTransferEnabled becomes false
+  // Leave warehouse tabs automatically when in single_map delivery mode or when branchTransferEnabled is false
   useEffect(() => {
+    if (singleMapDeliveryMode && activeCategory !== 'delivery') {
+      setActiveCategory('delivery');
+      return;
+    }
     if (!branchTransferEnabled && activeCategory === 'branch_transfer') {
       setActiveCategory('delivery');
     }
-  }, [branchTransferEnabled, activeCategory]);
+  }, [branchTransferEnabled, singleMapDeliveryMode, activeCategory]);
 
-  // If the courier has 0 delivery orders on load, switch automatically to the first non-empty tab.
+  // If the courier has 0 delivery orders on load, switch automatically to the first non-empty tab (only outside single_map direct delivery mode).
   useEffect(() => {
+    if (singleMapDeliveryMode) return;
     if (userPickedTabRef.current) return;
     if (counts.delivery === 0 && activeCategory === 'delivery') {
       if (counts.pickup > 0) {
@@ -160,6 +172,7 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({
     counts.branchTransfers,
     counts.merchantReturns,
     branchTransferEnabled,
+    singleMapDeliveryMode,
     activeCategory,
   ]);
 
@@ -485,7 +498,8 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({
         </div>
       </section>
 
-      {/* Segmented Category Filter Tabs (4 in multi-branch, 3 in single-branch) */}
+      {/* Segmented Category Filter Tabs (hidden in single_map direct delivery mode to avoid warehouse labels) */}
+      {!singleMapDeliveryMode && (
       <section
         className={`grid ${
           branchTransferEnabled ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'
@@ -568,6 +582,7 @@ export const TasksScreen: React.FC<TasksScreenProps> = ({
           );
         })}
       </section>
+      )}
 
       {/* Section Header + Manual Instant Refresh */}
       <div className="flex items-center justify-between gap-2 pt-1">

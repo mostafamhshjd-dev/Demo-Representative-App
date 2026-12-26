@@ -3,7 +3,9 @@ import {
   CheckCircle2,
   Clock,
   Loader2,
+  Lock,
   MapPin,
+  Navigation,
   Package,
   PlusCircle,
   Route,
@@ -146,8 +148,8 @@ export const DispatchOfferModal: React.FC<DispatchOfferModalProps> = ({
             </div>
           </div>
 
-          {/* Merchant Info Card */}
-          <div className="rounded-2xl bg-surface-container border border-outline-variant/35 p-3.5 space-y-2">
+          {/* Merchant Info Card (ONLY merchant details + distance before pickup) */}
+          <div className="rounded-2xl bg-surface-container border border-outline-variant/35 p-3.5 space-y-2.5">
             <div className="flex items-start justify-between gap-2.5">
               <div className="flex items-start gap-2.5 min-w-0">
                 <div className="w-10 h-10 rounded-xl bg-primary/12 text-primary flex items-center justify-center shrink-0">
@@ -176,9 +178,20 @@ export const DispatchOfferModal: React.FC<DispatchOfferModalProps> = ({
                 </div>
               )}
             </div>
+
+            {/* General Area ONLY (no detailed customer address or phone before pickup) */}
+            {offer.generalArea && (
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-outline-variant/25 text-xs">
+                <span className="inline-flex items-center gap-1.5 text-on-surface-variant font-medium">
+                  <Navigation className="w-3.5 h-3.5 text-secondary shrink-0" />
+                  <span>{t(lang, 'dispatchGeneralArea')}</span>
+                </span>
+                <span className="font-bold text-on-surface truncate">{offer.generalArea}</span>
+              </div>
+            )}
           </div>
 
-          {/* Key Telemetry Metrics: Orders Count + Total COD */}
+          {/* Key Telemetry Metrics: Ready Orders Count + Total COD */}
           <div className="grid grid-cols-2 gap-2.5">
             <div className="rounded-2xl bg-surface-container border border-outline-variant/30 p-3 flex items-center gap-2.5">
               <div className="w-9 h-9 rounded-xl bg-surface-container-high text-on-surface flex items-center justify-center shrink-0">
@@ -186,7 +199,7 @@ export const DispatchOfferModal: React.FC<DispatchOfferModalProps> = ({
               </div>
               <div>
                 <p className="text-[11px] text-on-surface-variant font-medium">
-                  {t(lang, 'dispatchOrdersCount')}
+                  {t(lang, 'dispatchReadyOrdersCount')}
                 </p>
                 <p className="font-telemetry text-lg font-extrabold text-on-surface tabular-nums leading-tight">
                   {offer.ordersCount}
@@ -215,36 +228,11 @@ export const DispatchOfferModal: React.FC<DispatchOfferModalProps> = ({
             <span>{t(lang, 'dispatchClusterGapBadge', { km: offer.maxGapKm })}</span>
           </div>
 
-          {/* Brief Order Contents */}
-          {(offer.itemsSummary || offer.orders.length > 0) && (
-            <div className="rounded-2xl bg-surface-container border border-outline-variant/30 p-3 space-y-2 max-h-36 overflow-y-auto">
-              <p className="text-[11px] font-bold text-on-surface-variant">
-                {t(lang, 'dispatchOrderContents')}
-              </p>
-              {offer.itemsSummary && (
-                <p className="text-xs font-semibold text-on-surface leading-relaxed">
-                  {offer.itemsSummary}
-                </p>
-              )}
-              {offer.orders.length > 1 && (
-                <ul className="space-y-1.5 pt-1 border-t border-outline-variant/25">
-                  {offer.orders.slice(0, 4).map((ord, idx) => (
-                    <li
-                      key={ord.id || idx}
-                      className="flex items-center justify-between gap-2 text-[11px] text-on-surface-variant"
-                    >
-                      <span className="truncate font-medium">
-                        {idx + 1}. {ord.itemsSummary || ord.customerName || ord.trackingNumber}
-                      </span>
-                      <span className="font-telemetry font-bold text-on-surface tabular-nums shrink-0">
-                        {ord.codAmount.toLocaleString()} {displayCurrency}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          )}
+          {/* Privacy Note: Detailed customer address & mobile unlock ONLY after pickup */}
+          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-surface-container border border-outline-variant/25 text-[11px] text-on-surface-variant">
+            <Lock className="w-3.5 h-3.5 shrink-0 text-outline" />
+            <span>{t(lang, 'dispatchPrivacyNote')}</span>
+          </div>
 
           {/* Action Buttons: Big Green Accept + Reject */}
           <div className="grid grid-cols-[1fr_auto] gap-2.5 pt-1">

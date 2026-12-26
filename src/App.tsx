@@ -215,6 +215,8 @@ export default function App() {
   >(null);
   const [activeRoute, setActiveRoute] = useState<ActiveRouteSummary>(EMPTY_ACTIVE_ROUTE);
   const [activeRouteLoading, setActiveRouteLoading] = useState(false);
+  const [confirmingRoutePickupId, setConfirmingRoutePickupId] = useState<string | null>(null);
+  const [pickedUpStopIds, setPickedUpStopIds] = useState<Set<string>>(() => new Set());
 
   const [selectedShipment, setSelectedShipment] = useState<ShipmentTask | null>(null);
   const [detailsLoading, setDetailsLoading] = useState(false);
@@ -235,9 +237,12 @@ export default function App() {
   const custodyInFlightRef = useRef<boolean>(false);
   const dispatchOffersInFlightRef = useRef<boolean>(false);
   const dispatchRespondInFlightRef = useRef<boolean>(false);
+  const routePickupInFlightRef = useRef<boolean>(false);
   const activeRouteInFlightRef = useRef<boolean>(false);
   const dismissedOfferIdsRef = useRef<Set<string>>(new Set());
   const alertedOfferIdsRef = useRef<Set<string>>(new Set());
+  const currentlyShownOfferIdRef = useRef<string | null>(null);
+  const hasDefaultedToRouteRef = useRef<boolean>(false);
   const pendingTasksRefreshRef = useRef<boolean>(false);
   const pendingCustodyRefreshRef = useRef<boolean>(false);
   const confirmedReceivedTransferIdsRef = useRef<Set<string>>(new Set());
@@ -312,9 +317,14 @@ export default function App() {
     setDispatchOffers([]);
     setDispatchRespondingAction(null);
     setActiveRoute(EMPTY_ACTIVE_ROUTE);
+    setConfirmingRoutePickupId(null);
+    setPickedUpStopIds(new Set());
     dismissedOfferIdsRef.current.clear();
     alertedOfferIdsRef.current.clear();
+    currentlyShownOfferIdRef.current = null;
+    hasDefaultedToRouteRef.current = false;
     dispatchRespondInFlightRef.current = false;
+    routePickupInFlightRef.current = false;
     setCourier(DEMO_COURIER);
     setCustody({
       totalCodCash: 0,
@@ -1000,10 +1010,18 @@ export default function App() {
       void lookupTenantBranding(finalSlug);
     }
 
+    const loginCaps = resolveTenantCapabilities(
+      responseBranding || tenantBrandingRef.current,
+      profile
+    );
+    hasDefaultedToRouteRef.current = false;
     saveAuthSession(token, profile, false);
     setCourier(profile);
     setIsAuthenticated(true);
-    setActiveTab('tasks');
+    setActiveTab(loginCaps.instantDispatchActive ? 'route' : 'tasks');
+    if (loginCaps.instantDispatchActive) {
+      hasDefaultedToRouteRef.current = true;
+    }
     notify(
       lang === 'ar' ? `مرحباً يا ${profile.name}` : `Welcome back, ${profile.name}`,
       'success'
@@ -1344,7 +1362,16 @@ export default function App() {
     () => resolveTenantCapabilities(tenantBranding, courier),
     [tenantBranding, courier]
   );
+  const isSingleMapDelivery = tenantCaps.branchMode === 'single_map';
   dispatchActiveRef.current = tenantCaps.instantDispatchActive;
+
+  // Land automatically on «طلبات الدليفري / خط السير» as primary screen for single_map + dispatch_enabled
+  useEffect(() => {
+    if (isAuthenticated && tenantCaps.instantDispatchActive && !hasDefaultedToRouteRef.current) {
+      hasDefaultedToRouteRef.current = true;
+      setActiveTab('route');
+    }
+  }, [isAuthenticated, tenantCaps.instantDispatchActive]);
 
   // Redirect away from map or route tabs automatically if disabled for this tenant
   useEffect(() => {
@@ -1359,6 +1386,7 @@ export default function App() {
 
   // Strict Instant Dispatch mode (ONLY single_map + dispatch_enabled === true):
   // - Polls GET /api/v1/courier/dispatch_offers.php every 4 seconds while authenticated, online, and visible
+  // - Immediately closes popup if accepted by another courier (409 or disappeared from dispatch_offers)
   // - Stops immediately when offline, in background, or outside dispatch mode
   // - Plays distinct alert sound + vibration pattern when a brand new offer arrives
   useEffect(() => {
@@ -1366,6 +1394,7 @@ export default function App() {
       setDispatchOffers([]);
       setDispatchRespondingAction(null);
       setActiveRoute(EMPTY_ACTIVE_ROUTE);
+      currentlyShownOfferIdRef.current = null;
       return;
     }
 
@@ -1397,6 +1426,19 @@ export default function App() {
             offer.expiresAtMs > now + 500
         );
 
+        // If the currently displayed offer disappeared from server (and we didn't dismiss/respond locally),
+        // close the card immediately and inform the courier that another courier took it.
+        const shownId = currentlyShownOfferIdRef.current;
+        if (
+          shownId &&
+          !dismissedOfferIdsRef.current.has(shownId) &&
+          !validOffers.some((o) => o.id === shownId)
+        ) {
+          dismissedOfferIdsRef.current.add(shownId);
+          currentlyShownOfferIdRef.current = null;
+          notify(t(lang, 'dispatchOfferTaken'), 'info');
+        }
+
         let hasBrandNew = false;
         validOffers.forEach((offer) => {
           if (!alertedOfferIdsRef.current.has(offer.id)) {
@@ -1419,7 +1461,6 @@ export default function App() {
         }
 
         setDispatchOffers((prev) => {
-          // Keep currently shown offer stable until dismissed/expired, updating queue in order
           const byId = new Map<string, DispatchOffer>();
           validOffers.forEach((o) => byId.set(o.id, o));
           if (prev.length > 0 && byId.has(prev[0].id)) {
@@ -1560,15 +1601,85 @@ export default function App() {
     [lang, notify, tenantCaps.liveMapEnabled]
   );
 
-  const handleUpdateRouteStopStatus = useCallback(
-    (shipment: ShipmentTask, stop: ActiveRouteStop) => {
-      if (stop.stopType === 'pickup') {
-        void handleOpenShipmentDetails(shipment);
+  const handleOpenMerchantOnMap = useCallback(
+    (stop: ActiveRouteStop) => {
+      if (!tenantCaps.liveMapEnabled) return;
+      const mLat = stop.merchantLat;
+      const mLng = stop.merchantLng;
+      if (typeof mLat !== 'number' || typeof mLng !== 'number' || !Number.isFinite(mLat) || !Number.isFinite(mLng)) {
+        notify(
+          lang === 'ar'
+            ? 'لا تتوفر إحداثيات موقع التاجر حالياً'
+            : 'No location coordinates available for this merchant yet',
+          'info'
+        );
         return;
       }
+      setSelectedShipment(null);
+      setFocusedMapTaskId(`route-merchant-${stop.id}`);
+      setActiveTab('map');
+    },
+    [lang, notify, tenantCaps.liveMapEnabled]
+  );
+
+  const handleConfirmMerchantPickup = useCallback(
+    async (stop: ActiveRouteStop) => {
+      if (routePickupInFlightRef.current) return;
+      routePickupInFlightRef.current = true;
+      setConfirmingRoutePickupId(stop.id);
+      try {
+        await webstackApi.confirmPickup({
+          shipment_id: stop.shipmentId,
+          tracking_number: stop.trackingNumber,
+          action: 'confirm_pickup',
+          status: 'picked_up',
+          status_id: 5,
+          received_via: 'manual',
+          lat: courierLocation.lat,
+          lng: courierLocation.lng,
+        });
+
+        setPickedUpStopIds((prev) => {
+          const next = new Set(prev);
+          next.add(stop.id);
+          next.add(stop.shipmentId);
+          return next;
+        });
+
+        setActiveRoute((prev) => ({
+          ...prev,
+          stops: prev.stops.map((s) =>
+            s.id === stop.id || s.shipmentId === stop.shipmentId
+              ? { ...s, isPickedUpFromMerchant: true, status: 'picked_up', statusId: 5 }
+              : s
+          ),
+        }));
+
+        if (soundEnabledRef.current) playFeedbackChime();
+        notify(t(lang, 'deliveryMerchantPickedUpToast'), 'success');
+        void loadTasks({ silent: true, queueIfBusy: true });
+        void loadActiveRoute({ silent: true });
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : lang === 'ar'
+              ? 'تعذر تأكيد الاستلام من التاجر، حاول مرة أخرى'
+              : 'Could not confirm merchant pickup, please retry';
+        notify(msg, 'error');
+      } finally {
+        routePickupInFlightRef.current = false;
+        setConfirmingRoutePickupId(null);
+      }
+    },
+    [courierLocation.lat, courierLocation.lng, lang, loadActiveRoute, loadTasks, notify]
+  );
+
+  const handleUpdateRouteStopStatus = useCallback(
+    (shipment: ShipmentTask) => {
       setOutcomeTarget(shipment);
     },
-    [handleOpenShipmentDetails]
+    []
   );
 
   const handleRefreshActiveRoute = useCallback(() => {
@@ -1836,26 +1947,55 @@ export default function App() {
   const visibleTransferHandoffs = tenantCaps.branchTransferEnabled ? transferHandoffs : [];
 
   const pendingTaskCount =
-    tasks.filter(
-      (item) =>
-        item.category !== 'returns' &&
-        (item.category === 'pickup' || (item.status !== 'delivered' && item.statusId !== 8))
-    ).length +
-    merchantReturnBatches.length +
-    visibleTransferHandoffs.length;
+    tasks.filter((item) => {
+      if (item.category === 'returns') return false;
+      if (isSingleMapDelivery) {
+        return item.category === 'delivery' && item.status !== 'delivered' && item.statusId !== 8;
+      }
+      return item.category === 'pickup' || (item.status !== 'delivered' && item.statusId !== 8);
+    }).length +
+    (isSingleMapDelivery ? 0 : merchantReturnBatches.length + visibleTransferHandoffs.length);
 
   const mapTasks = useMemo(() => {
     if (!tenantCaps.instantDispatchActive || activeRoute.stops.length === 0) {
       return tasks;
     }
     const existingIds = new Set(tasks.map((item) => item.id));
-    const extras = activeRoute.stops
-      .filter((stop) => !stop.isCompleted && !existingIds.has(stop.shipmentTask.id))
-      .map((stop) => stop.shipmentTask);
+    const extras: ShipmentTask[] = [];
+    activeRoute.stops.forEach((stop) => {
+      if (stop.isCompleted) return;
+      const isPickedUp =
+        stop.isPickedUpFromMerchant ||
+        pickedUpStopIds.has(stop.id) ||
+        pickedUpStopIds.has(stop.shipmentId);
+      // Only expose customer pin on the map AFTER pickup is confirmed from merchant
+      if (isPickedUp && !existingIds.has(stop.shipmentTask.id)) {
+        extras.push(stop.shipmentTask);
+      }
+      // Always expose merchant pickup pin so "فتح موقع التاجر على الخريطة" focuses cleanly
+      if (
+        typeof stop.merchantLat === 'number' &&
+        typeof stop.merchantLng === 'number' &&
+        Number.isFinite(stop.merchantLat) &&
+        Number.isFinite(stop.merchantLng)
+      ) {
+        extras.push({
+          ...stop.shipmentTask,
+          id: `route-merchant-${stop.id}`,
+          category: 'pickup',
+          customerName: stop.merchantName || stop.customerName,
+          customerPhone: stop.merchantPhone || '',
+          address: stop.merchantAddress || '',
+          lat: stop.merchantLat,
+          lng: stop.merchantLng,
+        });
+      }
+    });
     return extras.length > 0 ? [...tasks, ...extras] : tasks;
-  }, [tenantCaps.instantDispatchActive, activeRoute.stops, tasks]);
+  }, [tenantCaps.instantDispatchActive, activeRoute.stops, tasks, pickedUpStopIds]);
 
   const activeOffer = tenantCaps.instantDispatchActive ? dispatchOffers[0] || null : null;
+  currentlyShownOfferIdRef.current = activeOffer?.id || null;
 
   const headerTitle = selectedShipment
     ? selectedShipment.category === 'pickup'
@@ -1864,7 +2004,9 @@ export default function App() {
     : activeTab === 'tasks'
       ? t(lang, 'titleTasks')
       : activeTab === 'route' && tenantCaps.instantDispatchActive
-        ? t(lang, 'titleRoute')
+        ? isSingleMapDelivery
+          ? t(lang, 'titleDeliveryRoute')
+          : t(lang, 'titleRoute')
         : activeTab === 'map' && tenantCaps.liveMapEnabled
           ? t(lang, 'titleMap')
           : activeTab === 'custody'
@@ -1930,6 +2072,7 @@ export default function App() {
             liveMapEnabled={tenantCaps.liveMapEnabled}
             branchTransferEnabled={tenantCaps.branchTransferEnabled}
             showBranchLabel={tenantCaps.showBranchLabel}
+            singleMapDeliveryMode={isSingleMapDelivery}
             lang={lang}
             onRefresh={() => handleManualRefresh('tasks')}
             onSelectShipment={handleOpenShipmentDetails}
@@ -1943,12 +2086,19 @@ export default function App() {
           <ActiveRouteScreen
             route={activeRoute}
             currencySymbol={activeCurrencySymbol}
+            courierLocation={courierLocation}
+            theme={theme}
             lang={lang}
             isOnline={isOnline}
             loading={activeRouteLoading}
             refreshCooldown={refreshCooldown}
+            directDeliveryMode={isSingleMapDelivery}
+            confirmingPickupStopId={confirmingRoutePickupId}
+            pickedUpStopIds={pickedUpStopIds}
             onRefresh={handleRefreshActiveRoute}
             onOpenOnMap={handleOpenRouteStopOnMap}
+            onOpenMerchantOnMap={handleOpenMerchantOnMap}
+            onConfirmMerchantPickup={handleConfirmMerchantPickup}
             onUpdateStatus={handleUpdateRouteStopStatus}
           />
         ) : activeTab === 'map' && tenantCaps.liveMapEnabled ? (
@@ -2006,6 +2156,7 @@ export default function App() {
           pendingCount={pendingTaskCount}
           liveMapEnabled={tenantCaps.liveMapEnabled}
           dispatchActive={tenantCaps.instantDispatchActive}
+          singleMapMode={isSingleMapDelivery}
           activeRouteCount={activeRoute.remainingStops}
           onChange={(tab) => {
             setSelectedShipment(null);

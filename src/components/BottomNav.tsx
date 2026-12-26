@@ -9,6 +9,7 @@ interface BottomNavProps {
   pendingCount?: number;
   liveMapEnabled?: boolean;
   dispatchActive?: boolean;
+  singleMapMode?: boolean;
   activeRouteCount?: number;
   onChange: (tab: ActiveTab) => void;
 }
@@ -19,26 +20,26 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   pendingCount = 0,
   liveMapEnabled = true,
   dispatchActive = false,
+  singleMapMode = false,
   activeRouteCount = 0,
   onChange,
 }) => {
+  const routeItem: { id: ActiveTab; label: string; icon: React.ReactNode; badge?: number } = {
+    id: 'route',
+    label: singleMapMode ? t(lang, 'navDeliveryRoute') : t(lang, 'navRoute'),
+    icon: <Route className="w-5 h-5" />,
+    badge: activeRouteCount > 0 ? activeRouteCount : undefined,
+  };
+
+  const tasksItem: { id: ActiveTab; label: string; icon: React.ReactNode; badge?: number } = {
+    id: 'tasks',
+    label: t(lang, 'navTasks'),
+    icon: <ClipboardList className="w-5 h-5" />,
+    badge: pendingCount > 0 ? pendingCount : undefined,
+  };
+
   const allItems: Array<{ id: ActiveTab; label: string; icon: React.ReactNode; badge?: number }> = [
-    {
-      id: 'tasks',
-      label: t(lang, 'navTasks'),
-      icon: <ClipboardList className="w-5 h-5" />,
-      badge: pendingCount > 0 ? pendingCount : undefined,
-    },
-    ...(dispatchActive
-      ? [
-          {
-            id: 'route' as ActiveTab,
-            label: t(lang, 'navRoute'),
-            icon: <Route className="w-5 h-5" />,
-            badge: activeRouteCount > 0 ? activeRouteCount : undefined,
-          },
-        ]
-      : []),
+    ...(dispatchActive && singleMapMode ? [routeItem, tasksItem] : [tasksItem, ...(dispatchActive ? [routeItem] : [])]),
     {
       id: 'map',
       label: t(lang, 'navMap'),
