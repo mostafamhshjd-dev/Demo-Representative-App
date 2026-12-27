@@ -43,7 +43,6 @@ import {
 } from './types/courier';
 import {
   DEFAULT_CAIRO_COORDS,
-  DEMO_COURIER,
 } from './data/previewData';
 import {
   extractAuthPayload,
@@ -99,6 +98,56 @@ import {
 const DeliveryMapScreen = React.lazy(() => import('./screens/DeliveryMapScreen'));
 
 const DISPATCH_POLL_INTERVAL_MS = 7000;
+
+const EMPTY_COURIER: CourierProfile = {
+  id: '',
+  name: '',
+  code: '',
+  phone: '',
+  zone: '',
+  branch: '',
+  zoneTag: '',
+  vehicle: '',
+  shiftLabel: '',
+  deliveryRate: 0,
+  deliveryRateDelta: '',
+  completedToday: 0,
+  totalToday: 0,
+  rating: 0,
+  ratingCount: 0,
+  weeklyCompleted: 0,
+  weeklyTarget: 0,
+  weeklyBonus: 0,
+  dispatcherPhone: '',
+};
+
+function sanitizeStoredCourier(raw: unknown): CourierProfile {
+  if (!raw || typeof raw !== 'object') return EMPTY_COURIER;
+  const c = raw as Partial<CourierProfile>;
+  const isMockVehicle = c.vehicle === 'دراجة نارية (سكوتر #ق س ر 492)';
+  const isMockStats =
+    c.deliveryRate === 94 &&
+    c.deliveryRateDelta === '+2.4%' &&
+    c.rating === 4.9 &&
+    c.ratingCount === 142;
+  const isMockWeekly =
+    c.weeklyCompleted === 86 && c.weeklyTarget === 90 && c.weeklyBonus === 750;
+  const isMockPhone = c.dispatcherPhone === '+201000000999';
+  return {
+    ...EMPTY_COURIER,
+    ...c,
+    vehicle: isMockVehicle ? '' : c.vehicle || '',
+    deliveryRate: isMockStats ? 0 : typeof c.deliveryRate === 'number' ? c.deliveryRate : 0,
+    deliveryRateDelta: isMockStats || c.deliveryRateDelta === '+2.4%' ? '' : c.deliveryRateDelta || '',
+    rating: isMockStats ? 0 : typeof c.rating === 'number' ? c.rating : 0,
+    ratingCount: isMockStats ? 0 : typeof c.ratingCount === 'number' ? c.ratingCount : 0,
+    weeklyCompleted: isMockWeekly ? 0 : typeof c.weeklyCompleted === 'number' ? c.weeklyCompleted : 0,
+    weeklyTarget: isMockWeekly ? 0 : typeof c.weeklyTarget === 'number' ? c.weeklyTarget : 0,
+    weeklyBonus: isMockWeekly ? 0 : typeof c.weeklyBonus === 'number' ? c.weeklyBonus : 0,
+    dispatcherPhone: isMockPhone ? '' : c.dispatcherPhone || '',
+    zoneTag: c.zoneTag === 'النطاق A' ? '' : c.zoneTag || '',
+  };
+}
 
 const EMPTY_SHIFTS_STATE: ShiftsStateSummary = {
   templates: [],
@@ -213,10 +262,9 @@ export default function App() {
   );
 
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => Boolean(getAuthToken()));
-  const [courier, setCourier] = useState<CourierProfile>(() => {
-    const stored = getStoredCourier();
-    return stored && typeof stored === 'object' ? { ...DEMO_COURIER, ...stored } : DEMO_COURIER;
-  });
+  const [courier, setCourier] = useState<CourierProfile>(() =>
+    sanitizeStoredCourier(getStoredCourier())
+  );
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('tasks');
   const [isOnline, setIsOnline] = useState<boolean>(() =>
@@ -395,7 +443,7 @@ export default function App() {
     hasDefaultedToRouteRef.current = false;
     dispatchRespondInFlightRef.current = false;
     routePickupInFlightRef.current = false;
-    setCourier(DEMO_COURIER);
+    setCourier(EMPTY_COURIER);
     setCustody({
       totalCodCash: 0,
       merchantPayoutCustodyTotal: 0,
@@ -2343,7 +2391,8 @@ export default function App() {
       cooldownTimerRef.current = null;
     }, 3000);
     void loadActiveRoute({ silent: false });
-  }, [loadActiveRoute]);
+    void loadTasks({ silent: true, queueIfBusy: true });
+  }, [loadActiveRoute, loadTasks]);
 
   const handleOpenTaskOnMap = useCallback(
     (task: ShipmentTask) => {
@@ -2724,6 +2773,7 @@ export default function App() {
         ) : isSingleMapDelivery && activeTab === 'route' ? (
           <DeliveryOrdersScreen
             route={activeRoute}
+            directTasks={tasks}
             currencySymbol={activeCurrencySymbol}
             courierLocation={courierLocation}
             lang={lang}

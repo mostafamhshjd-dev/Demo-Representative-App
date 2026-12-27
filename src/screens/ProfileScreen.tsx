@@ -27,7 +27,6 @@ import {
   ThemeMode,
 } from '../types/courier';
 import { t } from '../i18n/translations';
-import { DEMO_SETTLEMENTS } from '../data/previewData';
 
 interface ProfileScreenProps {
   courier: CourierProfile;
@@ -65,9 +64,24 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
     .map((p) => p[0])
     .join('');
 
+  const hasRealRate = courier.deliveryRate > 0;
+  const computedTodayRate =
+    courier.totalToday > 0
+      ? Math.min(100, Math.round((courier.completedToday / courier.totalToday) * 100))
+      : null;
+  const displaySuccessRate = hasRealRate
+    ? Math.round(courier.deliveryRate)
+    : computedTodayRate;
+  const hasRealRating = courier.rating > 0 && courier.ratingCount > 0;
+  const hasWeeklyIncentive = courier.weeklyTarget > 0 || courier.weeklyBonus > 0;
+  const hasVehicle = Boolean(courier.vehicle && courier.vehicle.trim());
+  const hasDispatcherPhone = Boolean(courier.dispatcherPhone && courier.dispatcherPhone.trim());
+
   const todayPct = Math.min(
     100,
-    Math.round((courier.completedToday / Math.max(1, courier.totalToday)) * 100)
+    courier.totalToday > 0
+      ? Math.round((courier.completedToday / courier.totalToday) * 100)
+      : 0
   );
   const weeklyLeft = Math.max(0, courier.weeklyTarget - courier.weeklyCompleted);
   const ChevronIcon = lang === 'ar' ? ChevronLeft : ChevronRight;
@@ -118,10 +132,12 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                 {courier.code}
               </span>
             </div>
-            <div className="flex items-center gap-1.5 text-xs text-on-surface-variant mt-2 truncate">
-              <Bike className="w-4 h-4 text-secondary shrink-0" />
-              <span className="truncate">{courier.vehicle}</span>
-            </div>
+            {hasVehicle && (
+              <div className="flex items-center gap-1.5 text-xs text-on-surface-variant mt-2 truncate">
+                <Bike className="w-4 h-4 text-secondary shrink-0" />
+                <span className="truncate">{courier.vehicle}</span>
+              </div>
+            )}
             <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-surface-container-high self-start mt-2.5">
               <span className="w-2 h-2 rounded-full bg-primary" />
               <span className="text-[11px] font-bold text-primary">
@@ -159,23 +175,33 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
           </div>
           <div className="my-2">
             <div className="font-telemetry text-2xl sm:text-3xl font-extrabold text-primary leading-none tabular-nums">
-              {courier.deliveryRate}%
+              {displaySuccessRate !== null ? `${displaySuccessRate}%` : '—'}
             </div>
           </div>
-          <div className="flex items-center gap-1 text-[11px]">
-            <svg className="w-10 h-3 text-primary shrink-0" fill="none" viewBox="0 0 48 12">
-              <path
-                d="M1 10L10 8L20 9L29 4L38 6L47 2"
-                stroke="currentColor"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth="2.2"
-              />
-            </svg>
-            <span className="text-primary font-bold tabular-nums">
-              {courier.deliveryRateDelta}
-            </span>
-          </div>
+          {courier.deliveryRateDelta ? (
+            <div className="flex items-center gap-1 text-[11px]">
+              <svg className="w-10 h-3 text-primary shrink-0" fill="none" viewBox="0 0 48 12">
+                <path
+                  d="M1 10L10 8L20 9L29 4L38 6L47 2"
+                  stroke="currentColor"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth="2.2"
+                />
+              </svg>
+              <span className="text-primary font-bold tabular-nums">
+                {courier.deliveryRateDelta}
+              </span>
+            </div>
+          ) : (
+            <div className="text-[10px] text-on-surface-variant truncate">
+              {displaySuccessRate !== null
+                ? lang === 'ar'
+                  ? 'بيانات حقيقية'
+                  : 'Live data'
+                : '—'}
+            </div>
+          )}
         </div>
 
         {/* Daily Completed */}
@@ -212,44 +238,56 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
           </div>
           <div className="my-2">
             <div className="font-telemetry text-2xl sm:text-3xl font-extrabold text-secondary leading-none tabular-nums">
-              {courier.rating.toFixed(1)}
+              {hasRealRating ? courier.rating.toFixed(1) : '—'}
             </div>
           </div>
           <div className="text-[10px] text-on-surface-variant truncate tabular-nums">
-            {t(lang, 'customerReviews', { count: courier.ratingCount })}
+            {hasRealRating
+              ? t(lang, 'customerReviews', { count: courier.ratingCount })
+              : lang === 'ar'
+                ? 'لا توجد تقييمات بعد'
+                : 'No ratings yet'}
           </div>
         </div>
       </section>
 
-      {/* 3. Weekly Incentive Banner */}
-      <section className="w-full bg-surface-container-low border border-secondary/30 rounded-2xl p-3.5 shadow-sm flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-full bg-secondary/15 flex items-center justify-center text-secondary shrink-0">
-            <Award className="w-5 h-5" />
-          </div>
-          <div className="flex flex-col min-w-0">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-xs sm:text-sm font-bold text-secondary">
-                {t(lang, 'weeklyIncentive')}
-              </span>
-              <span className="px-2 py-0.5 rounded-full bg-secondary/20 text-secondary text-[10px] font-bold tabular-nums">
-                +{courier.weeklyBonus} {curr}
-              </span>
+      {/* 3. Weekly Incentive Banner (shown ONLY when server returns real target or bonus) */}
+      {hasWeeklyIncentive && (
+        <section className="w-full bg-surface-container-low border border-secondary/30 rounded-2xl p-3.5 shadow-sm flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-full bg-secondary/15 flex items-center justify-center text-secondary shrink-0">
+              <Award className="w-5 h-5" />
             </div>
-            <span className="text-xs text-on-surface truncate mt-0.5">
-              {t(lang, 'completedOfTarget', {
-                done: courier.weeklyCompleted,
-                target: courier.weeklyTarget,
-              })}
-            </span>
+            <div className="flex flex-col min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-xs sm:text-sm font-bold text-secondary">
+                  {t(lang, 'weeklyIncentive')}
+                </span>
+                {courier.weeklyBonus > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-secondary/20 text-secondary text-[10px] font-bold tabular-nums">
+                    +{courier.weeklyBonus} {curr}
+                  </span>
+                )}
+              </div>
+              {courier.weeklyTarget > 0 && (
+                <span className="text-xs text-on-surface truncate mt-0.5">
+                  {t(lang, 'completedOfTarget', {
+                    done: courier.weeklyCompleted,
+                    target: courier.weeklyTarget,
+                  })}
+                </span>
+              )}
+            </div>
           </div>
-        </div>
-        <span className="px-2.5 py-1 rounded-full bg-primary/15 text-primary text-[11px] font-bold whitespace-nowrap shrink-0">
-          {weeklyLeft > 0
-            ? t(lang, 'remainingOnly', { left: weeklyLeft })
-            : t(lang, 'goalAchieved')}
-        </span>
-      </section>
+          {courier.weeklyTarget > 0 && (
+            <span className="px-2.5 py-1 rounded-full bg-primary/15 text-primary text-[11px] font-bold whitespace-nowrap shrink-0">
+              {weeklyLeft > 0
+                ? t(lang, 'remainingOnly', { left: weeklyLeft })
+                : t(lang, 'goalAchieved')}
+            </span>
+          )}
+        </section>
+      )}
 
       {/* 4. Preferences & Operational Controls */}
       <section className="w-full bg-surface-container-low border border-outline-variant/25 rounded-3xl p-2 shadow-sm divide-y divide-outline-variant/15">
@@ -387,26 +425,28 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
           <ChevronIcon className="w-4 h-4 text-on-surface-variant shrink-0" />
         </button>
 
-        {/* Direct Field Dispatcher Support */}
-        <a
-          href={`tel:${courier.dispatcherPhone}`}
-          className="w-full flex items-center justify-between p-3 hover:bg-surface-container-high/60 transition rounded-xl"
-        >
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-full bg-surface-container-high flex items-center justify-center text-primary shrink-0">
-              <Headphones className="w-4 h-4" />
+        {/* Direct Field Dispatcher Support (only when real phone is available) */}
+        {hasDispatcherPhone && (
+          <a
+            href={`tel:${courier.dispatcherPhone}`}
+            className="w-full flex items-center justify-between p-3 hover:bg-surface-container-high/60 transition rounded-xl"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-full bg-surface-container-high flex items-center justify-center text-primary shrink-0">
+                <Headphones className="w-4 h-4" />
+              </div>
+              <div className="flex flex-col min-w-0 text-start">
+                <span className="text-sm font-bold text-on-surface truncate">
+                  {t(lang, 'supportCenter')}
+                </span>
+                <span className="text-xs text-on-surface-variant truncate">
+                  {t(lang, 'supportCenterSub')}
+                </span>
+              </div>
             </div>
-            <div className="flex flex-col min-w-0 text-start">
-              <span className="text-sm font-bold text-on-surface truncate">
-                {t(lang, 'supportCenter')}
-              </span>
-              <span className="text-xs text-on-surface-variant truncate">
-                {t(lang, 'supportCenterSub')}
-              </span>
-            </div>
-          </div>
-          <ChevronIcon className="w-4 h-4 text-on-surface-variant shrink-0" />
-        </a>
+            <ChevronIcon className="w-4 h-4 text-on-surface-variant shrink-0" />
+          </a>
+        )}
 
         {/* Build Version Info */}
         <div className="flex items-center justify-between p-3 opacity-85">
@@ -468,32 +508,10 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="space-y-2.5">
-              {DEMO_SETTLEMENTS.map((row) => (
-                <div
-                  key={row.id}
-                  className="p-3.5 rounded-2xl bg-surface-container border border-outline-variant/25 flex items-center justify-between gap-3"
-                >
-                  <div>
-                    <div className="text-sm font-bold text-on-surface font-telemetry">
-                      {row.shiftCode} · {row.date}
-                    </div>
-                    <div className="text-xs text-on-surface-variant mt-0.5">
-                      {lang === 'ar'
-                        ? `طرود مرتجعة: ${row.parcelsReturned}`
-                        : `Returned parcels: ${row.parcelsReturned}`}
-                    </div>
-                  </div>
-                  <div className="text-end">
-                    <div className="font-telemetry text-sm font-bold text-secondary tabular-nums">
-                      {row.codSettled.toLocaleString('en-US')} {curr}
-                    </div>
-                    <div className="text-[11px] font-bold text-primary">
-                      {lang === 'ar' ? 'تم التوريد' : 'Verified'}
-                    </div>
-                  </div>
-                </div>
-              ))}
+            <div className="rounded-2xl bg-surface-container border border-dashed border-outline-variant/40 p-6 text-center text-xs text-on-surface-variant">
+              {lang === 'ar'
+                ? 'لا توجد تصفيات سابقة مسجلة حالياً. يمكنك مراجعة الكشف والحركات من تبويب المحفظة.'
+                : 'No past settlements recorded yet. Check the Wallet tab for live transactions.'}
             </div>
           </div>
         </div>

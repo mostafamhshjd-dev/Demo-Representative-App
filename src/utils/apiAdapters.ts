@@ -14,7 +14,7 @@ import {
   TransferHandoff,
   TransferShipmentItem,
 } from '../types/courier';
-import { DEMO_COURIER, DEMO_CUSTODY } from '../data/previewData';
+import { DEMO_CUSTODY } from '../data/previewData';
 import {
   extractTenantModeFlags,
   normalizeTenantBranding,
@@ -187,28 +187,28 @@ export function extractAuthPayload(raw: AnyRecord): {
       : undefined;
 
   const courier: CourierProfile = {
-    id: String(u.id ?? u.courier_id ?? DEMO_COURIER.id),
-    name: String(u.name ?? u.full_name ?? u.courier_name ?? DEMO_COURIER.name),
-    code: String(u.code ?? u.employee_code ?? `#CP-${u.id ?? '1048'}`),
+    id: String(u.id ?? u.courier_id ?? ''),
+    name: pickNonEmptyString(u.name, u.full_name, u.courier_name, ''),
+    code: pickNonEmptyString(u.code, u.employee_code, u.id ? `#CP-${u.id}` : ''),
     phone: String(u.phone ?? u.mobile ?? u.username ?? ''),
     zone: zoneName,
     branch: branchName,
     zoneTag,
-    vehicle: String(u.vehicle ?? u.vehicle_info ?? DEMO_COURIER.vehicle),
-    shiftLabel: pickNonEmptyString(u.shift_label, u.shift_name, 'متصل • جاهز للعمل'),
+    vehicle: pickNonEmptyString(u.vehicle, u.vehicle_info, ''),
+    shiftLabel: pickNonEmptyString(u.shift_label, u.shift_name, ''),
     avatarUrl: u.avatar || u.avatar_url || u.photo || undefined,
     currencySymbol: currencySymbol || undefined,
     ...modeFlags,
-    deliveryRate: toNumber(u.delivery_rate ?? u.success_rate, DEMO_COURIER.deliveryRate),
-    deliveryRateDelta: String(u.delivery_rate_delta ?? '+2.4%'),
+    deliveryRate: toNumber(u.delivery_rate ?? u.success_rate, 0),
+    deliveryRateDelta: pickNonEmptyString(u.delivery_rate_delta, ''),
     completedToday: toNumber(u.completed_today ?? u.delivered_today, 0),
     totalToday: toNumber(u.total_today ?? u.assigned_today, 0),
-    rating: toNumber(u.rating, DEMO_COURIER.rating),
-    ratingCount: toNumber(u.rating_count ?? u.reviews_count, DEMO_COURIER.ratingCount),
-    weeklyCompleted: toNumber(u.weekly_completed, DEMO_COURIER.weeklyCompleted),
-    weeklyTarget: toNumber(u.weekly_target, DEMO_COURIER.weeklyTarget),
-    weeklyBonus: toNumber(u.weekly_bonus, DEMO_COURIER.weeklyBonus),
-    dispatcherPhone: String(u.dispatcher_phone ?? u.branch_phone ?? DEMO_COURIER.dispatcherPhone),
+    rating: toNumber(u.rating, 0),
+    ratingCount: toNumber(u.rating_count ?? u.reviews_count, 0),
+    weeklyCompleted: toNumber(u.weekly_completed, 0),
+    weeklyTarget: toNumber(u.weekly_target, 0),
+    weeklyBonus: toNumber(u.weekly_bonus, 0),
+    dispatcherPhone: pickNonEmptyString(u.dispatcher_phone, u.branch_phone, ''),
   };
 
   return { token, courier, tenantSlug, tenantBranding };
@@ -522,7 +522,12 @@ export function normalizeShipment(
     timeWindow: item.time_window || item.delivery_slot || item.pickup_slot || undefined,
     customerName,
     customerPhone,
-    customerRating: item.customer_rating ? toNumber(item.customer_rating, 4.8) : undefined,
+    customerRating:
+      item.customer_rating !== undefined &&
+      item.customer_rating !== null &&
+      item.customer_rating !== ''
+        ? toNumber(item.customer_rating, 0) || undefined
+        : undefined,
     address,
     district: String(item.district ?? item.area ?? item.city ?? item.zone ?? ''),
     lat,

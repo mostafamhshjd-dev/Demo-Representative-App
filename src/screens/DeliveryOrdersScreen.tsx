@@ -39,6 +39,7 @@ import { isTodayLocalDateString } from '../utils/deliveryAdapters';
 
 interface DeliveryOrdersScreenProps {
   route: ActiveRouteSummary;
+  directTasks?: ShipmentTask[];
   currencySymbol: string;
   courierLocation?: GeoPoint;
   lang: Language;
@@ -69,8 +70,94 @@ function formatWaitDuration(startedAtMs: number, nowMs: number): string {
   return `${String(mins).padStart(2, '0')}:${String(remSec).padStart(2, '0')}`;
 }
 
+function isTaskActiveForOrders(task: ShipmentTask): boolean {
+  const sid = typeof task.statusId === 'number' ? task.statusId : null;
+  if (sid === 4 || sid === 5 || sid === 6 || sid === 7) return true;
+  if (sid !== null && [8, 9, 10, 11, 12, 13, 14, 15, 16].includes(sid)) return false;
+
+  const statusLower = `${task.status || ''} ${task.statusLabel || ''}`.toLowerCase();
+  if (
+    statusLower.includes('delivered') ||
+    statusLower.includes('full_return') ||
+    statusLower.includes('partial_return') ||
+    statusLower.includes('cancelled') ||
+    statusLower.includes('canceled') ||
+    statusLower.includes('completed') ||
+    statusLower.includes('returned_to_merchant') ||
+    statusLower.includes('postponed') ||
+    statusLower.includes('تم التسليم') ||
+    statusLower.includes('مرتجع كلي') ||
+    statusLower.includes('ملغي') ||
+    statusLower.includes('ملغى') ||
+    statusLower.includes('مؤجل')
+  ) {
+    return false;
+  }
+  if (task.category === 'returns' || task.category === 'merchant_returns') {
+    return false;
+  }
+  return task.category === 'delivery' || task.category === 'pickup';
+}
+
+function isDirectTaskPickedUp(task: ShipmentTask): boolean {
+  const sid = typeof task.statusId === 'number' ? task.statusId : null;
+  if (sid === 7) return true;
+  if (sid === 4 || sid === 5) return false;
+
+  const s = `${task.status || ''} ${task.statusLabel || ''}`.toLowerCase();
+  if (
+    s.includes('out_for_delivery') ||
+    s.includes('delivering') ||
+    s.includes('in_transit') ||
+    s.includes('picked_up') ||
+    s.includes('خارج للتوصيل') ||
+    s.includes('في الطريق') ||
+    s.includes('تم الاستلام')
+  ) {
+    return true;
+  }
+  return task.category === 'delivery';
+}
+
+function mapDirectTaskToRouteStop(task: ShipmentTask, orderNum: number): ActiveRouteStop {
+  return {
+    id: task.id,
+    shipmentId: task.id,
+    trackingNumber: task.trackingNumber,
+    stopOrder: orderNum,
+    stopType: task.category === 'pickup' ? 'pickup' : 'delivery',
+    customerName: task.customerName || task.merchantName || '',
+    customerPhone: task.customerPhone || '',
+    merchantName: task.merchantName || '',
+    merchantAddress: task.category === 'pickup' ? task.address : undefined,
+    merchantLat: task.category === 'pickup' ? task.lat : undefined,
+    merchantLng: task.category === 'pickup' ? task.lng : undefined,
+    isPickedUpFromMerchant: isDirectTaskPickedUp(task),
+    createdAt: task.updatedAt,
+    address: task.address || '',
+    district: task.district || '',
+    itemsSummary: task.itemsSummary || '',
+    itemsCount: task.itemsCount || 1,
+    codAmount: task.codAmount || 0,
+    shippingFee: task.shippingFee,
+    isPrepaid: Boolean(task.isPrepaid),
+    locationAccuracy: task.isApproxLocation ? 'area' : 'exact',
+    distanceFromPrevKm: task.distanceKm ?? null,
+    lat: task.lat,
+    lng: task.lng,
+    status: task.status,
+    statusId: task.statusId ?? null,
+    statusLabel: task.statusLabel,
+    isCompleted: false,
+    currencySymbol: task.currencySymbol,
+    notes: task.notes,
+    shipmentTask: task,
+  };
+}
+
 export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
   route,
+  directTasks,
   currencySymbol,
   lang,
   isOnline,
@@ -98,13 +185,38 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
     return () => window.clearInterval(timer);
   }, []);
 
-  // Filter out completed orders from previous days so today's active list stays clean
+  // Merge active stops from /courier/active_route.php AND unbatched active orders from /courier/tasks.php
   const todayStops = useMemo(() => {
-    return route.stops.filter((stop) => {
+    const routeStops = route.stops.filter((stop) => {
       if (!stop.isCompleted) return true;
       return isTodayLocalDateString(stop.completedAt || stop.createdAt);
     });
-  }, [route.stops]);
+
+    const seenIds = new Set<string>();
+    const seenTracking = new Set<string>();
+    for (const stop of routeStops) {
+      if (stop.shipmentId) seenIds.add(String(stop.shipmentId));
+      if (stop.id) seenIds.add(String(stop.id));
+      if (stop.trackingNumber) seenTracking.add(stop.trackingNumber.trim().toLowerCase());
+    }
+
+    const merged: ActiveRouteStop[] = [...routeStops];
+    if (Array.isArray(directTasks) && directTasks.length > 0) {
+      for (const task of directTasks) {
+        if (!isTaskActiveForOrders(task)) continue;
+        const idKey = String(task.id || '');
+        const trkKey = (task.trackingNumber || '').trim().toLowerCase();
+        if ((idKey && seenIds.has(idKey)) || (trkKey && seenTracking.has(trkKey))) {
+          continue;
+        }
+        if (idKey) seenIds.add(idKey);
+        if (trkKey) seenTracking.add(trkKey);
+        merged.push(mapDirectTaskToRouteStop(task, merged.length + 1));
+      }
+    }
+
+    return merged;
+  }, [route.stops, directTasks]);
 
   // Capture local merchant arrival timestamp for stops still awaiting pickup
   useEffect(() => {

@@ -19,7 +19,6 @@ import {
 import webstackLogo from '../assets/webstack-logo.png';
 import { Language, TenantBranding } from '../types/courier';
 import { t } from '../i18n/translations';
-import { DEMO_COURIER } from '../data/previewData';
 import { sanitizeTenantSlug } from '../config/api.js';
 
 interface LoginScreenProps {
@@ -68,7 +67,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const resolvedBrandName =
     (lang === 'ar' ? branding?.nameAr : branding?.nameEn) || branding?.name || '';
   const displayBrandName = resolvedBrandName || (hasTenant ? '' : t(lang, 'appBrand'));
-  const supportPhone = branding?.supportPhone || DEMO_COURIER.dispatcherPhone;
+  const supportPhone = branding?.supportPhone || '';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
