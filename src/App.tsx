@@ -51,6 +51,7 @@ import {
   normalizeTasksResponse,
 } from './utils/apiAdapters';
 import {
+  isValidCoordPair,
   normalizeActiveRouteResponse,
   normalizeDispatchOffersResponse,
 } from './utils/dispatchAdapters';
@@ -1414,6 +1415,30 @@ export default function App() {
         }));
       }
 
+      if (isSingleMapDelivery) {
+        setActiveRoute((prev) => {
+          const nextStops = prev.stops.map((s) =>
+            s.shipmentId === payloadWithGps.shipment_id || s.id === payloadWithGps.shipment_id
+              ? {
+                  ...s,
+                  isCompleted: true,
+                  status: payloadWithGps.status,
+                  completedAt: new Date().toISOString(),
+                }
+              : s
+          );
+          const nextPending = nextStops.find((s) => !s.isCompleted);
+          setFocusedMapTaskId(nextPending ? nextPending.shipmentTask.id : null);
+          const completedStops = nextStops.filter((s) => s.isCompleted).length;
+          return {
+            ...prev,
+            stops: nextStops,
+            completedStops,
+            remainingStops: nextStops.length - completedStops,
+          };
+        });
+      }
+
       if (soundEnabled) playFeedbackChime();
       notify(t(lang, 'outcomeSavedToast'), 'success');
       setOutcomeTarget(null);
@@ -1788,6 +1813,7 @@ export default function App() {
           if (soundEnabledRef.current) playFeedbackChime();
           notify(t(lang, 'dispatchOfferAcceptedToast'), 'success');
           setSelectedShipment(null);
+          setFocusedMapTaskId(null);
           setActiveTab('route');
           void loadActiveRoute({ silent: false });
           void loadTasks({ silent: true, queueIfBusy: true });
@@ -1834,11 +1860,11 @@ export default function App() {
   const handleOpenRouteStopOnMap = useCallback(
     (stop: ActiveRouteStop) => {
       if (!tenantCaps.liveMapEnabled) return;
-      if (stop.lat === null || stop.lng === null) {
+      if (!isValidCoordPair(stop.lat, stop.lng)) {
         notify(
           lang === 'ar'
-            ? 'لا تتوفر إحداثيات موقع لهذه الوقفة حالياً'
-            : 'No location coordinates available for this stop yet',
+            ? 'موقع العميل غير مسجّل — تواصل مع العميل'
+            : 'Customer location not saved — contact customer',
           'info'
         );
         return;
@@ -1853,13 +1879,11 @@ export default function App() {
   const handleOpenMerchantOnMap = useCallback(
     (stop: ActiveRouteStop) => {
       if (!tenantCaps.liveMapEnabled) return;
-      const mLat = stop.merchantLat;
-      const mLng = stop.merchantLng;
-      if (typeof mLat !== 'number' || typeof mLng !== 'number' || !Number.isFinite(mLat) || !Number.isFinite(mLng)) {
+      if (!isValidCoordPair(stop.merchantLat, stop.merchantLng)) {
         notify(
           lang === 'ar'
-            ? 'لا تتوفر إحداثيات موقع التاجر حالياً'
-            : 'No location coordinates available for this merchant yet',
+            ? 'موقع التاجر غير مسجّل — تواصل مع التاجر'
+            : 'Merchant location not saved — contact merchant',
           'info'
         );
         return;
@@ -1876,6 +1900,43 @@ export default function App() {
       if (routePickupInFlightRef.current) return;
       routePickupInFlightRef.current = true;
       setConfirmingRoutePickupId(stop.id);
+
+      // Snapshot previous state for clean rollback if server rejects
+      const prevPickedIdsSnapshot = new Set(pickedUpStopIds);
+      const prevRouteStopsSnapshot = activeRoute.stops;
+      const prevTasksSnapshot = tasks;
+
+      // Optimistic UI: IMMEDIATELY transition Stage 1 (merchant) -> Stage 2 (customer)
+      setPickedUpStopIds((prev) => {
+        const next = new Set(prev);
+        next.add(stop.id);
+        next.add(stop.shipmentId);
+        return next;
+      });
+      setActiveRoute((prev) => ({
+        ...prev,
+        stops: prev.stops.map((s) =>
+          s.id === stop.id || s.shipmentId === stop.shipmentId
+            ? {
+                ...s,
+                isPickedUpFromMerchant: true,
+                status: 'picked_up',
+                statusId: 5,
+                paidOutOfPocketAmount: paidOutOfPocketAmount ?? s.paidOutOfPocketAmount,
+              }
+            : s
+        ),
+      }));
+      setTasks((prev) =>
+        prev.map((task) =>
+          task.id === stop.shipmentId || task.id === stop.id
+            ? { ...task, status: 'picked_up', statusId: 5, category: 'delivery' }
+            : task
+        )
+      );
+      // Automatically switch map focus from merchant pin to customer pin
+      setFocusedMapTaskId(stop.shipmentTask.id);
+
       try {
         const freshPt = await captureFreshGps(courierLocation);
         await webstackApi.confirmPickup({
@@ -1893,28 +1954,6 @@ export default function App() {
             : {}),
         });
 
-        setPickedUpStopIds((prev) => {
-          const next = new Set(prev);
-          next.add(stop.id);
-          next.add(stop.shipmentId);
-          return next;
-        });
-
-        setActiveRoute((prev) => ({
-          ...prev,
-          stops: prev.stops.map((s) =>
-            s.id === stop.id || s.shipmentId === stop.shipmentId
-              ? {
-                  ...s,
-                  isPickedUpFromMerchant: true,
-                  status: 'picked_up',
-                  statusId: 5,
-                  paidOutOfPocketAmount: paidOutOfPocketAmount ?? s.paidOutOfPocketAmount,
-                }
-              : s
-          ),
-        }));
-
         if (soundEnabledRef.current) playFeedbackChime();
         notify(
           paidOutOfPocketAmount && paidOutOfPocketAmount > 0
@@ -1930,6 +1969,11 @@ export default function App() {
           void loadWallet({ silent: true });
         }
       } catch (err) {
+        // Roll back optimistic Stage 2 transition on failure
+        setPickedUpStopIds(prevPickedIdsSnapshot);
+        setActiveRoute((prev) => ({ ...prev, stops: prevRouteStopsSnapshot }));
+        setTasks(prevTasksSnapshot);
+        setFocusedMapTaskId(`route-merchant-${stop.id}`);
         const msg =
           err instanceof Error && err.message
             ? err.message
@@ -1942,7 +1986,18 @@ export default function App() {
         setConfirmingRoutePickupId(null);
       }
     },
-    [courier.id, courierLocation, lang, loadActiveRoute, loadTasks, loadWallet, notify]
+    [
+      activeRoute.stops,
+      courier.id,
+      courierLocation,
+      lang,
+      loadActiveRoute,
+      loadTasks,
+      loadWallet,
+      notify,
+      pickedUpStopIds,
+      tasks,
+    ]
   );
 
   // One-tap Full Delivery in single_map (auto-captures fresh GPS & sends delivered_lat / delivered_lng!)
@@ -1977,6 +2032,8 @@ export default function App() {
                 }
               : s
           );
+          const nextPending = nextStops.find((s) => !s.isCompleted);
+          setFocusedMapTaskId(nextPending ? nextPending.shipmentTask.id : null);
           const completedStops = nextStops.filter((s) => s.isCompleted).length;
           return {
             ...prev,
@@ -2801,13 +2858,19 @@ export default function App() {
           >
             <DeliveryMapScreen
               route={activeRoute}
+              directTasks={tasks}
               courierLocation={courierLocation}
               currencySymbol={activeCurrencySymbol}
               lang={lang}
               focusedStopId={focusedMapTaskId}
               pickedUpStopIds={pickedUpStopIds}
+              confirmingPickupStopId={confirmingRoutePickupId}
+              deliveringStopId={deliveringStopId}
               onClearFocusedStop={() => setFocusedMapTaskId(null)}
               onRefresh={handleRefreshActiveRoute}
+              onConfirmMerchantPickup={handleConfirmMerchantPickup}
+              onQuickFullDelivery={handleQuickFullDelivery}
+              onOpenOutcomeSheet={handleOpenOutcomeWithMode}
             />
           </Suspense>
         ) : isSingleMapDelivery && activeTab === 'shifts' ? (

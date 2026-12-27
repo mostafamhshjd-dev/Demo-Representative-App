@@ -21,6 +21,23 @@ function toFiniteNumber(value: unknown): number | null {
   return null;
 }
 
+export function isValidCoordPair(lat: unknown, lng: unknown): lat is number {
+  const nLat = toFiniteNumber(lat);
+  const nLng = toFiniteNumber(lng);
+  if (nLat === null || nLng === null) return false;
+  if (Math.abs(nLat) > 90 || Math.abs(nLng) > 180) return false;
+  // Treat exact (0, 0) as missing database coordinate (null island)
+  if (Math.abs(nLat) < 0.0001 && Math.abs(nLng) < 0.0001) return false;
+  return true;
+}
+
+function toCoordPair(rawLat: unknown, rawLng: unknown): { lat: number | null; lng: number | null } {
+  const lat = toFiniteNumber(rawLat);
+  const lng = toFiniteNumber(rawLng);
+  if (!isValidCoordPair(lat, lng)) return { lat: null, lng: null };
+  return { lat, lng };
+}
+
 function pickStr(...candidates: unknown[]): string {
   for (const val of candidates) {
     if (typeof val === 'string' && val.trim() !== '') {
@@ -469,8 +486,31 @@ export function normalizeActiveRouteResponse(raw: unknown): ActiveRouteSummary {
       (stopType === 'pickup' && (status === 'picked_up' || statusId === 5)) ||
       (statusId !== null && [8, 9, 10, 11].includes(statusId));
 
-    const lat = toFiniteNumber(s.lat ?? s.latitude ?? s.customer_lat ?? shipmentObj.lat);
-    const lng = toFiniteNumber(s.lng ?? s.longitude ?? s.customer_lng ?? shipmentObj.lng);
+    // Safely parse Customer Destination coordinates (dest_lat/lng, receiver_lat/lng, delivery_lat/lng, dropoff_lat/lng, lat/lng)
+    const customerCoords = toCoordPair(
+      s.dest_lat ??
+        s.receiver_lat ??
+        s.delivery_lat ??
+        s.dropoff_lat ??
+        s.customer_lat ??
+        shipmentObj.dest_lat ??
+        shipmentObj.receiver_lat ??
+        shipmentObj.delivery_lat ??
+        shipmentObj.customer_lat ??
+        (stopType !== 'pickup' ? s.lat ?? s.latitude ?? shipmentObj.lat : null),
+      s.dest_lng ??
+        s.receiver_lng ??
+        s.delivery_lng ??
+        s.dropoff_lng ??
+        s.customer_lng ??
+        shipmentObj.dest_lng ??
+        shipmentObj.receiver_lng ??
+        shipmentObj.delivery_lng ??
+        shipmentObj.customer_lng ??
+        (stopType !== 'pickup' ? s.lng ?? s.longitude ?? shipmentObj.lng : null)
+    );
+    const lat = customerCoords.lat;
+    const lng = customerCoords.lng;
     const locationAccuracy = normalizeLocationAccuracy(s);
 
     const codAmount =
@@ -528,40 +568,57 @@ export function normalizeActiveRouteResponse(raw: unknown): ActiveRouteSummary {
       s.sender_name,
       merchantObj.name,
       merchantObj.store_name,
-      shipmentObj.merchant_name
+      shipmentObj.merchant_name,
+      routeObj.merchant_name
     );
     const merchantAddress = pickStr(
-      s.merchant_address,
       s.pickup_address,
+      s.merchant_address,
       s.store_address,
       s.sender_address,
       merchantObj.address,
+      shipmentObj.pickup_address,
       shipmentObj.merchant_address,
+      routeObj.pickup_address,
       stopType === 'pickup' ? s.address : ''
     );
     const merchantPhone = pickStr(
+      s.pickup_phone,
       s.merchant_phone,
       s.store_phone,
-      s.pickup_phone,
       merchantObj.phone,
-      shipmentObj.merchant_phone
+      shipmentObj.merchant_phone,
+      routeObj.merchant_phone
     );
-    const merchantLat = toFiniteNumber(
-      s.merchant_lat ??
-        s.pickup_lat ??
+    // Safely parse Merchant Pickup coordinates (pickup_lat/lng prioritized, including route-level fallback)
+    const merchantCoords = toCoordPair(
+      s.pickup_lat ??
+        s.merchant_lat ??
         s.store_lat ??
+        s.sender_lat ??
+        s.origin_lat ??
         merchantObj.lat ??
         merchantObj.latitude ??
-        (stopType === 'pickup' ? lat : null)
-    );
-    const merchantLng = toFiniteNumber(
-      s.merchant_lng ??
-        s.pickup_lng ??
+        shipmentObj.pickup_lat ??
+        shipmentObj.merchant_lat ??
+        routeObj.pickup_lat ??
+        data.pickup_lat ??
+        (stopType === 'pickup' ? s.lat ?? s.latitude : null),
+      s.pickup_lng ??
+        s.merchant_lng ??
         s.store_lng ??
+        s.sender_lng ??
+        s.origin_lng ??
         merchantObj.lng ??
         merchantObj.longitude ??
-        (stopType === 'pickup' ? lng : null)
+        shipmentObj.pickup_lng ??
+        shipmentObj.merchant_lng ??
+        routeObj.pickup_lng ??
+        data.pickup_lng ??
+        (stopType === 'pickup' ? s.lng ?? s.longitude : null)
     );
+    const merchantLat = merchantCoords.lat;
+    const merchantLng = merchantCoords.lng;
     const merchantDistanceKm = toFiniteNumber(
       s.distance_to_merchant_km ??
         s.merchant_distance_km ??
@@ -578,17 +635,27 @@ export function normalizeActiveRouteResponse(raw: unknown): ActiveRouteSummary {
       s.picked_up_from_merchant === 1 ||
       Boolean(s.picked_up_at) ||
       Boolean(shipmentObj.picked_up_at);
+    const isExplicitlyAssignedBeforePickup =
+      status === 'assigned' ||
+      status === 'accepted' ||
+      status === 'pending_pickup' ||
+      status === 'awaiting_pickup' ||
+      status === 'heading_to_merchant' ||
+      status === 'en_route_to_merchant' ||
+      status === 'ready_for_pickup' ||
+      statusId === 4;
     const isPickedUpFromMerchant =
       pickedUpFlag ||
       isCompleted ||
-      status === 'picked_up' ||
-      status === 'out_for_delivery' ||
-      status === 'in_transit' ||
-      status === 'on_the_way' ||
-      status === 'en_route_to_customer' ||
-      status === 'heading_to_customer' ||
-      status === 'partial_return' ||
-      (statusId !== null && [5, 7, 8, 9, 10, 11].includes(statusId));
+      (!isExplicitlyAssignedBeforePickup &&
+        (status === 'picked_up' ||
+          status === 'out_for_delivery' ||
+          status === 'in_transit' ||
+          status === 'on_the_way' ||
+          status === 'en_route_to_customer' ||
+          status === 'heading_to_customer' ||
+          status === 'partial_return' ||
+          (statusId !== null && [5, 7, 8, 9, 10, 11].includes(statusId))));
 
     const address = pickStr(
       s.address,
@@ -717,4 +784,129 @@ export function normalizeActiveRouteResponse(raw: unknown): ActiveRouteSummary {
         : undefined,
     stops,
   };
+}
+
+export function isTaskActiveForOrders(task: ShipmentTask): boolean {
+  const sid = typeof task.statusId === 'number' ? task.statusId : null;
+  if (sid === 4 || sid === 5 || sid === 6 || sid === 7) return true;
+  if (sid !== null && [8, 9, 10, 11, 12, 13, 14, 15, 16].includes(sid)) return false;
+
+  const statusLower = `${task.status || ''} ${task.statusLabel || ''}`.toLowerCase();
+  if (
+    statusLower.includes('delivered') ||
+    statusLower.includes('full_return') ||
+    statusLower.includes('partial_return') ||
+    statusLower.includes('cancelled') ||
+    statusLower.includes('canceled') ||
+    statusLower.includes('completed') ||
+    statusLower.includes('returned_to_merchant') ||
+    statusLower.includes('postponed') ||
+    statusLower.includes('تم التسليم') ||
+    statusLower.includes('مرتجع كلي') ||
+    statusLower.includes('ملغي') ||
+    statusLower.includes('ملغى') ||
+    statusLower.includes('مؤجل')
+  ) {
+    return false;
+  }
+  if (task.category === 'returns' || task.category === 'merchant_returns') {
+    return false;
+  }
+  return task.category === 'delivery' || task.category === 'pickup';
+}
+
+export function isDirectTaskPickedUp(task: ShipmentTask): boolean {
+  const sid = typeof task.statusId === 'number' ? task.statusId : null;
+  const s = `${task.status || ''} ${task.statusLabel || ''}`.toLowerCase();
+  if (
+    s.includes('assigned') ||
+    s.includes('awaiting_pickup') ||
+    s.includes('pending_pickup') ||
+    s.includes('heading_to_merchant') ||
+    sid === 4
+  ) {
+    return false;
+  }
+  if (sid === 7 || sid === 5) return true;
+  if (
+    s.includes('out_for_delivery') ||
+    s.includes('delivering') ||
+    s.includes('in_transit') ||
+    s.includes('picked_up') ||
+    s.includes('خارج للتوصيل') ||
+    s.includes('في الطريق') ||
+    s.includes('تم الاستلام')
+  ) {
+    return true;
+  }
+  return task.category === 'delivery';
+}
+
+export function mapDirectTaskToRouteStop(task: ShipmentTask, orderNum: number): ActiveRouteStop {
+  const pickedUp = isDirectTaskPickedUp(task);
+  const validCoords = isValidCoordPair(task.lat, task.lng);
+  return {
+    id: task.id,
+    shipmentId: task.id,
+    trackingNumber: task.trackingNumber,
+    stopOrder: orderNum,
+    stopType: pickedUp ? 'delivery' : 'pickup',
+    customerName: task.customerName || task.merchantName || '',
+    customerPhone: task.customerPhone || '',
+    merchantName: task.merchantName || '',
+    merchantAddress: !pickedUp ? task.address : undefined,
+    merchantLat: !pickedUp && validCoords ? task.lat : null,
+    merchantLng: !pickedUp && validCoords ? task.lng : null,
+    isPickedUpFromMerchant: pickedUp,
+    createdAt: task.updatedAt,
+    address: task.address || '',
+    district: task.district || '',
+    itemsSummary: task.itemsSummary || '',
+    itemsCount: task.itemsCount || 1,
+    codAmount: task.codAmount || 0,
+    shippingFee: task.shippingFee,
+    isPrepaid: Boolean(task.isPrepaid),
+    locationAccuracy: task.isApproxLocation ? 'area' : 'exact',
+    distanceFromPrevKm: task.distanceKm ?? null,
+    lat: pickedUp && validCoords ? task.lat : validCoords ? task.lat : null,
+    lng: pickedUp && validCoords ? task.lng : validCoords ? task.lng : null,
+    status: task.status,
+    statusId: task.statusId ?? null,
+    statusLabel: task.statusLabel,
+    isCompleted: false,
+    currencySymbol: task.currencySymbol,
+    notes: task.notes,
+    shipmentTask: task,
+  };
+}
+
+export function mergeActiveRouteAndDirectTasks(
+  routeStops: ActiveRouteStop[],
+  directTasks?: ShipmentTask[],
+  filterCompleted?: (stop: ActiveRouteStop) => boolean
+): ActiveRouteStop[] {
+  const baseStops = filterCompleted ? routeStops.filter(filterCompleted) : [...routeStops];
+  const seenIds = new Set<string>();
+  const seenTracking = new Set<string>();
+  for (const stop of baseStops) {
+    if (stop.shipmentId) seenIds.add(String(stop.shipmentId));
+    if (stop.id) seenIds.add(String(stop.id));
+    if (stop.trackingNumber) seenTracking.add(stop.trackingNumber.trim().toLowerCase());
+  }
+
+  const merged: ActiveRouteStop[] = [...baseStops];
+  if (Array.isArray(directTasks) && directTasks.length > 0) {
+    for (const task of directTasks) {
+      if (!isTaskActiveForOrders(task)) continue;
+      const idKey = String(task.id || '');
+      const trkKey = (task.trackingNumber || '').trim().toLowerCase();
+      if ((idKey && seenIds.has(idKey)) || (trkKey && seenTracking.has(trkKey))) {
+        continue;
+      }
+      if (idKey) seenIds.add(idKey);
+      if (trkKey) seenTracking.add(trkKey);
+      merged.push(mapDirectTaskToRouteStop(task, merged.length + 1));
+    }
+  }
+  return merged;
 }

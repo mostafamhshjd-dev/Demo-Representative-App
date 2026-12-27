@@ -36,6 +36,10 @@ import {
 import { buildGoogleMapsUrl, formatDistance, formatWhatsAppUrl } from '../utils/geo';
 import { formatMoney } from '../utils/formatMoney';
 import { isTodayLocalDateString } from '../utils/deliveryAdapters';
+import {
+  isValidCoordPair,
+  mergeActiveRouteAndDirectTasks,
+} from '../utils/dispatchAdapters';
 
 interface DeliveryOrdersScreenProps {
   route: ActiveRouteSummary;
@@ -70,91 +74,6 @@ function formatWaitDuration(startedAtMs: number, nowMs: number): string {
   return `${String(mins).padStart(2, '0')}:${String(remSec).padStart(2, '0')}`;
 }
 
-function isTaskActiveForOrders(task: ShipmentTask): boolean {
-  const sid = typeof task.statusId === 'number' ? task.statusId : null;
-  if (sid === 4 || sid === 5 || sid === 6 || sid === 7) return true;
-  if (sid !== null && [8, 9, 10, 11, 12, 13, 14, 15, 16].includes(sid)) return false;
-
-  const statusLower = `${task.status || ''} ${task.statusLabel || ''}`.toLowerCase();
-  if (
-    statusLower.includes('delivered') ||
-    statusLower.includes('full_return') ||
-    statusLower.includes('partial_return') ||
-    statusLower.includes('cancelled') ||
-    statusLower.includes('canceled') ||
-    statusLower.includes('completed') ||
-    statusLower.includes('returned_to_merchant') ||
-    statusLower.includes('postponed') ||
-    statusLower.includes('تم التسليم') ||
-    statusLower.includes('مرتجع كلي') ||
-    statusLower.includes('ملغي') ||
-    statusLower.includes('ملغى') ||
-    statusLower.includes('مؤجل')
-  ) {
-    return false;
-  }
-  if (task.category === 'returns' || task.category === 'merchant_returns') {
-    return false;
-  }
-  return task.category === 'delivery' || task.category === 'pickup';
-}
-
-function isDirectTaskPickedUp(task: ShipmentTask): boolean {
-  const sid = typeof task.statusId === 'number' ? task.statusId : null;
-  if (sid === 7) return true;
-  if (sid === 4 || sid === 5) return false;
-
-  const s = `${task.status || ''} ${task.statusLabel || ''}`.toLowerCase();
-  if (
-    s.includes('out_for_delivery') ||
-    s.includes('delivering') ||
-    s.includes('in_transit') ||
-    s.includes('picked_up') ||
-    s.includes('خارج للتوصيل') ||
-    s.includes('في الطريق') ||
-    s.includes('تم الاستلام')
-  ) {
-    return true;
-  }
-  return task.category === 'delivery';
-}
-
-function mapDirectTaskToRouteStop(task: ShipmentTask, orderNum: number): ActiveRouteStop {
-  return {
-    id: task.id,
-    shipmentId: task.id,
-    trackingNumber: task.trackingNumber,
-    stopOrder: orderNum,
-    stopType: task.category === 'pickup' ? 'pickup' : 'delivery',
-    customerName: task.customerName || task.merchantName || '',
-    customerPhone: task.customerPhone || '',
-    merchantName: task.merchantName || '',
-    merchantAddress: task.category === 'pickup' ? task.address : undefined,
-    merchantLat: task.category === 'pickup' ? task.lat : undefined,
-    merchantLng: task.category === 'pickup' ? task.lng : undefined,
-    isPickedUpFromMerchant: isDirectTaskPickedUp(task),
-    createdAt: task.updatedAt,
-    address: task.address || '',
-    district: task.district || '',
-    itemsSummary: task.itemsSummary || '',
-    itemsCount: task.itemsCount || 1,
-    codAmount: task.codAmount || 0,
-    shippingFee: task.shippingFee,
-    isPrepaid: Boolean(task.isPrepaid),
-    locationAccuracy: task.isApproxLocation ? 'area' : 'exact',
-    distanceFromPrevKm: task.distanceKm ?? null,
-    lat: task.lat,
-    lng: task.lng,
-    status: task.status,
-    statusId: task.statusId ?? null,
-    statusLabel: task.statusLabel,
-    isCompleted: false,
-    currencySymbol: task.currencySymbol,
-    notes: task.notes,
-    shipmentTask: task,
-  };
-}
-
 export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
   route,
   directTasks,
@@ -187,35 +106,10 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
 
   // Merge active stops from /courier/active_route.php AND unbatched active orders from /courier/tasks.php
   const todayStops = useMemo(() => {
-    const routeStops = route.stops.filter((stop) => {
+    return mergeActiveRouteAndDirectTasks(route.stops, directTasks, (stop) => {
       if (!stop.isCompleted) return true;
       return isTodayLocalDateString(stop.completedAt || stop.createdAt);
     });
-
-    const seenIds = new Set<string>();
-    const seenTracking = new Set<string>();
-    for (const stop of routeStops) {
-      if (stop.shipmentId) seenIds.add(String(stop.shipmentId));
-      if (stop.id) seenIds.add(String(stop.id));
-      if (stop.trackingNumber) seenTracking.add(stop.trackingNumber.trim().toLowerCase());
-    }
-
-    const merged: ActiveRouteStop[] = [...routeStops];
-    if (Array.isArray(directTasks) && directTasks.length > 0) {
-      for (const task of directTasks) {
-        if (!isTaskActiveForOrders(task)) continue;
-        const idKey = String(task.id || '');
-        const trkKey = (task.trackingNumber || '').trim().toLowerCase();
-        if ((idKey && seenIds.has(idKey)) || (trkKey && seenTracking.has(trkKey))) {
-          continue;
-        }
-        if (idKey) seenIds.add(idKey);
-        if (trkKey) seenTracking.add(trkKey);
-        merged.push(mapDirectTaskToRouteStop(task, merged.length + 1));
-      }
-    }
-
-    return merged;
   }, [route.stops, directTasks]);
 
   // Capture local merchant arrival timestamp for stops still awaiting pickup
@@ -397,11 +291,8 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
             const isQuickDelivering = deliveringStopId === stop.id;
             const waitStartMs =
               stop.arrivedMerchantAtMs || stop.acceptedAtMs || localWaitStartMap[stop.id] || nowMs;
-            const hasMerchantCoords =
-              typeof stop.merchantLat === 'number' &&
-              typeof stop.merchantLng === 'number' &&
-              Number.isFinite(stop.merchantLat) &&
-              Number.isFinite(stop.merchantLng);
+            const hasMerchantCoords = isValidCoordPair(stop.merchantLat, stop.merchantLng);
+            const hasCustomerCoords = isValidCoordPair(stop.lat, stop.lng);
             const waText =
               lang === 'ar'
                 ? `السلام عليكم، أنا مندوب التوصيل بخصوص طلبكم رقم #${stop.trackingNumber}. حاولت الاتصال بكم والهاتف مغلق/لا يرد، برجاء التواصل لتأكيد استلام الطلب.`
@@ -581,29 +472,66 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
                         )}
                       </div>
 
+                      {/* Explicit warning if merchant pickup GPS is missing */}
+                      {!hasMerchantCoords && (
+                        <div className="rounded-xl bg-amber-500/12 border border-amber-500/35 px-3 py-2.5 flex items-center gap-2 text-xs font-bold text-amber-500">
+                          <AlertCircle className="w-4 h-4 shrink-0" />
+                          <span>
+                            {lang === 'ar'
+                              ? 'موقع التاجر غير مسجّل — تواصل مع التاجر'
+                              : 'Merchant location not saved — contact merchant'}
+                          </span>
+                        </div>
+                      )}
+
                       {/* Actions */}
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => onOpenMerchantOnMap(stop)}
-                          className="min-h-[44px] px-3 rounded-xl bg-surface-container-high hover:bg-surface-bright text-on-surface border border-outline-variant/40 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                        >
-                          <Compass className="w-4 h-4 text-secondary shrink-0" />
-                          <span className="truncate">{lang === 'ar' ? 'موقع التاجر' : 'Merchant Map'}</span>
-                        </button>
-                        <a
-                          href={buildGoogleMapsUrl(
-                            hasMerchantCoords ? stop.merchantLat : null,
-                            hasMerchantCoords ? stop.merchantLng : null,
-                            stop.merchantAddress || stop.merchantName
+                      <div className="space-y-2">
+                        <div className="grid grid-cols-2 gap-2">
+                          {stop.merchantPhone ? (
+                            <a
+                              href={`tel:${stop.merchantPhone}`}
+                              className="min-h-[44px] px-3 rounded-xl bg-primary/14 hover:bg-primary/22 text-primary border border-primary/30 text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
+                            >
+                              <Phone className="w-4 h-4 shrink-0" />
+                              <span className="truncate">{lang === 'ar' ? 'اتصال بالتاجر' : 'Call Merchant'}</span>
+                            </a>
+                          ) : (
+                            <div className="min-h-[44px] px-3 rounded-xl bg-surface-container text-on-surface-variant/60 text-xs font-bold inline-flex items-center justify-center">
+                              {lang === 'ar' ? 'بدون رقم للتاجر' : 'No Phone'}
+                            </div>
                           )}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="min-h-[44px] px-3 rounded-xl bg-surface-container-high hover:bg-surface-bright text-on-surface border border-outline-variant/40 text-xs font-bold inline-flex items-center justify-center gap-1.5"
-                        >
-                          <ExternalLink className="w-4 h-4 text-primary shrink-0" />
-                          <span className="truncate">{lang === 'ar' ? 'ملاحة خارجية' : 'Google Maps'}</span>
-                        </a>
+
+                          {hasMerchantCoords ? (
+                            <a
+                              href={buildGoogleMapsUrl(
+                                stop.merchantLat,
+                                stop.merchantLng,
+                                stop.merchantAddress || stop.merchantName
+                              )}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="min-h-[44px] px-3 rounded-xl bg-surface-container-high hover:bg-surface-bright text-on-surface border border-outline-variant/40 text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                            >
+                              <ExternalLink className="w-4 h-4 text-primary shrink-0" />
+                              <span className="truncate">{lang === 'ar' ? 'خرائط جوجل' : 'Google Maps'}</span>
+                            </a>
+                          ) : (
+                            <div className="min-h-[44px] px-3 rounded-xl bg-surface-container text-on-surface-variant/60 text-xs font-bold inline-flex items-center justify-center">
+                              {lang === 'ar' ? 'بدون GPS' : 'No GPS'}
+                            </div>
+                          )}
+                        </div>
+
+                        {hasMerchantCoords && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenMerchantOnMap(stop)}
+                            className="w-full min-h-[48px] px-4 rounded-2xl bg-secondary hover:bg-secondary/90 text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-md shadow-secondary/20 cursor-pointer"
+                          >
+                            <Compass className="w-5 h-5 shrink-0" />
+                            <span>{lang === 'ar' ? 'التوجيه للتاجر' : 'Navigate to Merchant'}</span>
+                          </button>
+                        )}
                       </div>
 
                       <button
@@ -673,6 +601,12 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
                           </p>
                         )}
 
+                        {stop.notes && (
+                          <p className="text-[11px] font-semibold text-secondary pt-1">
+                            {stop.notes}
+                          </p>
+                        )}
+
                         {stop.customerPhone && (
                           <p
                             className="font-telemetry text-sm font-extrabold text-on-surface tabular-nums select-all pt-1"
@@ -706,27 +640,44 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
                           <span className="truncate">{lang === 'ar' ? 'واتساب' : 'WhatsApp'}</span>
                         </a>
 
-                        <a
-                          href={buildGoogleMapsUrl(stop.lat, stop.lng, stop.address)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="min-h-[44px] px-2 rounded-xl bg-surface-container-high hover:bg-surface-bright text-on-surface border border-outline-variant/40 text-xs font-extrabold inline-flex items-center justify-center gap-1"
-                        >
-                          <ExternalLink className="w-4 h-4 text-secondary shrink-0" />
-                          <span className="truncate">{lang === 'ar' ? 'ملاحة' : 'Maps'}</span>
-                        </a>
+                        {hasCustomerCoords ? (
+                          <a
+                            href={buildGoogleMapsUrl(stop.lat, stop.lng, stop.address)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="min-h-[44px] px-2 rounded-xl bg-surface-container-high hover:bg-surface-bright text-on-surface border border-outline-variant/40 text-xs font-extrabold inline-flex items-center justify-center gap-1"
+                          >
+                            <ExternalLink className="w-4 h-4 text-secondary shrink-0" />
+                            <span className="truncate">{lang === 'ar' ? 'خرائط' : 'Maps'}</span>
+                          </a>
+                        ) : (
+                          <div className="min-h-[44px] px-2 rounded-xl bg-surface-container text-on-surface-variant/60 text-xs font-bold inline-flex items-center justify-center">
+                            {lang === 'ar' ? 'بدون GPS' : 'No GPS'}
+                          </div>
+                        )}
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => onOpenOnMap(stop)}
-                        className="w-full min-h-[40px] px-3 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface-variant border border-outline-variant/30 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <Compass className="w-4 h-4 text-primary shrink-0" />
-                        <span>
-                          {lang === 'ar' ? 'عرض المسار على الخريطة السريعة' : 'Show on Live Map'}
-                        </span>
-                      </button>
+                      {hasCustomerCoords ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenOnMap(stop)}
+                          className="w-full min-h-[44px] px-3 rounded-xl bg-primary/14 hover:bg-primary/22 text-primary border border-primary/35 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Compass className="w-4 h-4 shrink-0" />
+                          <span>
+                            {lang === 'ar' ? 'التوجيه للعميل' : 'Navigate to Customer'}
+                          </span>
+                        </button>
+                      ) : (
+                        <div className="rounded-xl bg-amber-500/12 border border-amber-500/35 px-3 py-2 flex items-center gap-2 text-xs font-bold text-amber-500">
+                          <AlertCircle className="w-4 h-4 shrink-0" />
+                          <span>
+                            {lang === 'ar'
+                              ? 'موقع العميل غير مسجّل — تواصل مع العميل'
+                              : 'Customer location not saved — contact customer'}
+                          </span>
+                        </div>
+                      )}
 
                       {/* 3 Clear Direct Delivery Outcome Buttons (all capture GPS automatically!) */}
                       <div className="space-y-2 pt-1">
