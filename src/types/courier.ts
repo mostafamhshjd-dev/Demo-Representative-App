@@ -433,6 +433,12 @@ export interface WalletTransaction {
   createdAt: string;
 }
 
+export interface WalletBreakdownItem {
+  key: string;
+  label: string;
+  amount: number;
+}
+
 export interface WalletSummary {
   netBalance: number; // >0 => لك (credit), <0 => عليك (debit), ===0 => متصفي
   currencySymbol?: string;
@@ -448,6 +454,8 @@ export interface WalletSummary {
   totalOutOfPocket: number;
   totalAdvancesDeductions?: number;
   totalShortage?: number;
+  extraCreditItems?: WalletBreakdownItem[];
+  extraDebitItems?: WalletBreakdownItem[];
   transactions: WalletTransaction[];
   unavailable?: boolean;
 }

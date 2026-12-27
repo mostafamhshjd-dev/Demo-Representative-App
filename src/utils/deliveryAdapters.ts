@@ -6,6 +6,7 @@ import {
   ShiftRunStatus,
   ShiftsStateSummary,
   ShiftTemplate,
+  WalletBreakdownItem,
   WalletSummary,
   WalletTransaction,
   WalletTxType,
@@ -24,7 +25,7 @@ function toNum(value: unknown, fallback = 0): number {
 }
 
 function toNullableNum(value: unknown): number | null {
-  if (value === null || value === undefined || value === '') return null;
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
 }
@@ -291,6 +292,280 @@ function normalizeWalletTxType(raw: unknown): WalletTxType {
   return 'other';
 }
 
+function roundMoney(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+function asObj(val: unknown): AnyRecord {
+  return val && typeof val === 'object' && !Array.isArray(val) ? (val as AnyRecord) : {};
+}
+
+function firstNullableNum(...candidates: unknown[]): number | null {
+  for (const val of candidates) {
+    const n = toNullableNum(val);
+    if (n !== null) return n;
+  }
+  return null;
+}
+
+function pickFromObjects(objs: AnyRecord[], keys: string[]): number | null {
+  for (const obj of objs) {
+    for (const key of keys) {
+      if (Object.prototype.hasOwnProperty.call(obj, key)) {
+        const n = toNullableNum(obj[key]);
+        if (n !== null) return n;
+      }
+    }
+  }
+  return null;
+}
+
+const KNOWN_CREDIT_KEYS = new Set([
+  'total',
+  'total_credit',
+  'credits_total',
+  'credit_total',
+  'for_courier_total',
+  'total_for_courier',
+  'net',
+  'net_balance',
+  'balance',
+  'amount',
+  'commissions',
+  'commission',
+  'delivery_commission',
+  'delivery_commissions',
+  'commission_earned',
+  'total_commission',
+  'total_commissions',
+  'total_commission_earned',
+  'commission_total',
+  'commissions_total',
+  'courier_commission',
+  'order_commissions',
+  'earnings',
+  'total_earnings',
+  'earnings_total',
+  'salary_bonus',
+  'salary_and_bonus',
+  'salary_and_bonuses',
+  'total_salary_bonus',
+  'salary_bonus_total',
+  'salary',
+  'fixed_salary',
+  'base_salary',
+  'monthly_salary',
+  'daily_salary',
+  'salary_total',
+  'total_salary',
+  'salary_amount',
+  'bonus',
+  'bonuses',
+  'bonus_total',
+  'bonuses_total',
+  'total_bonus',
+  'total_bonuses',
+  'bonus_amount',
+  'rewards',
+  'reward',
+  'incentives',
+  'incentive',
+  'shift_bonus',
+  'out_of_pocket',
+  'merchant_out_of_pocket',
+  'merchant_paid',
+  'paid_to_merchant',
+  'paid_out_of_pocket',
+  'out_of_pocket_paid',
+  'merchant_cash_paid',
+  'cash_paid_to_merchant',
+  'total_out_of_pocket',
+  'out_of_pocket_total',
+  'merchant_paid_total',
+  'paid_to_merchant_total',
+  'total_merchant_paid',
+  'reimbursements',
+  'reimbursement',
+]);
+
+const KNOWN_DEBIT_KEYS = new Set([
+  'total',
+  'total_debit',
+  'debits_total',
+  'debit_total',
+  'owed_total',
+  'total_on_courier',
+  'net',
+  'net_balance',
+  'balance',
+  'amount',
+  'cod_unremitted',
+  'unremitted_cod',
+  'cod_pending',
+  'pending_cod',
+  'pending_cod_total',
+  'custody_cod',
+  'cod_custody',
+  'cod_collected',
+  'collected_cod',
+  'total_cod_collected',
+  'total_cod',
+  'cod_total',
+  'cod',
+  'cod_due',
+  'due_cod',
+  'cod_balance',
+  'cod_liability',
+  'unsettled_cod',
+  'cash_on_hand',
+  'cash_in_hand',
+  'cash_custody',
+  'custody',
+  'custody_amount',
+  'custody_total',
+  'wallet_cod',
+  'advances_deductions',
+  'advances_and_deductions',
+  'deductions_and_advances',
+  'total_advances_deductions',
+  'advances_deductions_total',
+  'advances',
+  'advance',
+  'advances_total',
+  'total_advances',
+  'advances_amount',
+  'cash_advances',
+  'salary_advances',
+  'loans',
+  'loan',
+  'total_loans',
+  'deductions',
+  'deduction',
+  'deductions_total',
+  'total_deductions',
+  'deductions_amount',
+  'penalties',
+  'penalty',
+  'total_penalties',
+  'fines',
+  'fine',
+  'total_fines',
+  'discounts',
+  'shortage',
+  'shortages',
+  'shortage_amount',
+  'shortage_total',
+  'total_shortage',
+  'cash_shortage',
+  'settlement_shortage',
+  'deficit',
+  'deficits',
+  'deficit_amount',
+  'deficit_total',
+  'total_deficit',
+  'cash_deficit',
+]);
+
+const BREAKDOWN_LABELS_AR: Record<string, string> = {
+  adjustments: 'تسويات / تعديلات إدارية',
+  adjustment: 'تسوية / تعديل إداري',
+  admin_adjustment: 'تعديل إداري',
+  admin_adjustments: 'تعديلات إدارية',
+  opening_balance: 'رصيد افتتاحي',
+  carry_over: 'رصيد مرحّل',
+  previous_balance: 'رصيد سابق',
+  settlement: 'تصفية مالية',
+  settlements: 'تصفيات مالية',
+  refund: 'مبلغ مسترد',
+  refunds: 'مبالغ مستردة',
+  tips: 'إكراميات / تيبس',
+  tip: 'إكرامية',
+  fuel: 'بدل بنزين',
+  fuel_allowance: 'بدل بنزين',
+  allowance: 'بدل',
+  allowances: 'بدلات',
+  other: 'بنود أخرى',
+  others: 'بنود أخرى',
+  other_credit: 'بنود مستحقة أخرى',
+  other_credits: 'بنود مستحقة أخرى',
+  other_debit: 'التزامات أخرى',
+  other_debits: 'التزامات أخرى',
+  misc: 'بنود متنوعة',
+  cash_custody: 'عُهدة نقدية',
+  cod_orders: 'تحصيل أوردرات COD',
+  pending_settlement: 'مستحقات معلّقة للتصفية',
+  returns: 'مرتجعات',
+  damaged: 'تالف / مفقود',
+  penalty_amount: 'غرامة / جزاء',
+  shipping_fees: 'رسوم توصيل',
+  delivery_fees: 'رسوم توصيل',
+  wallet_credit: 'رصيد دائن بالمحفظة',
+  wallet_debit: 'رصيد مدين بالمحفظة',
+};
+
+function labelForBreakdownKey(key: string): string {
+  const k = key.trim().toLowerCase();
+  return BREAKDOWN_LABELS_AR[k] || key.replace(/_/g, ' ');
+}
+
+function defaultLabelForTxType(type: WalletTxType): string {
+  switch (type) {
+    case 'cod_collection':
+      return 'تحصيل COD / عُهدة';
+    case 'delivery_commission':
+      return 'عمولات التوصيل';
+    case 'merchant_out_of_pocket':
+      return 'مدفوع للتاجر';
+    case 'settlement':
+      return 'تصفية مالية';
+    case 'salary':
+      return 'راتب';
+    case 'bonus':
+      return 'مكافآت';
+    case 'advance':
+      return 'سُلف';
+    case 'deduction':
+      return 'خصومات';
+    case 'shortage':
+      return 'عجز';
+    case 'admin_adjustment':
+      return 'تعديلات إدارية';
+    default:
+      return 'بنود أخرى';
+  }
+}
+
+function isDebitTxType(type: WalletTxType): boolean {
+  return (
+    type === 'cod_collection' ||
+    type === 'advance' ||
+    type === 'deduction' ||
+    type === 'shortage'
+  );
+}
+
+function extractArrayBreakdown(rawArr: unknown): Array<{ key: string; label: string; amount: number; direction?: 'credit' | 'debit' }> {
+  if (!Array.isArray(rawArr)) return [];
+  const items: Array<{ key: string; label: string; amount: number; direction?: 'credit' | 'debit' }> = [];
+  rawArr.forEach((entry, idx) => {
+    if (!entry || typeof entry !== 'object') return;
+    const rec = entry as AnyRecord;
+    const key = pickStr(rec.key, rec.code, rec.type, rec.name, `item_${idx + 1}`).toLowerCase();
+    const label = pickStr(rec.label_ar, rec.label, rec.title, rec.name_ar, rec.description) || labelForBreakdownKey(key);
+    const amount = toNullableNum(rec.amount ?? rec.value ?? rec.total ?? rec.balance);
+    if (amount === null || Math.abs(amount) < 0.005) return;
+    const dirRaw = pickStr(rec.direction, rec.side, rec.kind).toLowerCase();
+    const direction =
+      dirRaw === 'debit' || dirRaw === 'owed' || dirRaw === 'out' || dirRaw === 'against'
+        ? 'debit'
+        : dirRaw === 'credit' || dirRaw === 'for' || dirRaw === 'in'
+          ? 'credit'
+          : undefined;
+    items.push({ key, label, amount: Math.abs(roundMoney(amount)), direction });
+  });
+  return items;
+}
+
 export function normalizeWalletResponse(raw: unknown): WalletSummary {
   if (!raw || typeof raw !== 'object') {
     return {
@@ -305,25 +580,118 @@ export function normalizeWalletResponse(raw: unknown): WalletSummary {
       totalOutOfPocket: 0,
       totalAdvancesDeductions: 0,
       totalShortage: 0,
+      extraCreditItems: [],
+      extraDebitItems: [],
       transactions: [],
     };
   }
-  const root = raw as AnyRecord;
-  const data = (root.data && typeof root.data === 'object' ? root.data : root) as AnyRecord;
-  const wallet = (data.wallet && typeof data.wallet === 'object' ? data.wallet : data) as AnyRecord;
-  const summary = (data.summary && typeof data.summary === 'object'
-    ? data.summary
-    : wallet.summary && typeof wallet.summary === 'object'
-      ? wallet.summary
-      : {}) as AnyRecord;
-  const contract = (data.contract && typeof data.contract === 'object'
-    ? data.contract
-    : wallet.contract && typeof wallet.contract === 'object'
-      ? wallet.contract
-      : {}) as AnyRecord;
-  const credits = (data.credits ?? data.for_you ?? wallet.credits ?? summary.credits ?? {}) as AnyRecord;
-  const debits = (data.debits ?? data.against_you ?? data.owed ?? wallet.debits ?? summary.debits ?? {}) as AnyRecord;
 
+  const root = asObj(raw);
+  const data = Object.keys(asObj(root.data)).length > 0 ? asObj(root.data) : root;
+  const wallet = Object.keys(asObj(data.wallet)).length > 0 ? asObj(data.wallet) : data;
+  const summary =
+    Object.keys(asObj(data.summary)).length > 0
+      ? asObj(data.summary)
+      : Object.keys(asObj(wallet.summary)).length > 0
+        ? asObj(wallet.summary)
+        : Object.keys(asObj(root.summary)).length > 0
+          ? asObj(root.summary)
+          : {};
+  const totals =
+    Object.keys(asObj(data.totals)).length > 0
+      ? asObj(data.totals)
+      : Object.keys(asObj(wallet.totals)).length > 0
+        ? asObj(wallet.totals)
+        : Object.keys(asObj(summary.totals)).length > 0
+          ? asObj(summary.totals)
+          : {};
+  const breakdown =
+    Object.keys(asObj(data.breakdown)).length > 0
+      ? asObj(data.breakdown)
+      : Object.keys(asObj(wallet.breakdown)).length > 0
+        ? asObj(wallet.breakdown)
+        : Object.keys(asObj(summary.breakdown)).length > 0
+          ? asObj(summary.breakdown)
+          : {};
+  const buckets =
+    Object.keys(asObj(data.buckets)).length > 0
+      ? asObj(data.buckets)
+      : Object.keys(asObj(wallet.buckets)).length > 0
+        ? asObj(wallet.buckets)
+        : Object.keys(asObj(summary.buckets)).length > 0
+          ? asObj(summary.buckets)
+          : {};
+  const statement =
+    Object.keys(asObj(data.statement)).length > 0
+      ? asObj(data.statement)
+      : Object.keys(asObj(wallet.statement)).length > 0
+        ? asObj(wallet.statement)
+        : {};
+  const contract =
+    Object.keys(asObj(data.contract)).length > 0
+      ? asObj(data.contract)
+      : Object.keys(asObj(wallet.contract)).length > 0
+        ? asObj(wallet.contract)
+        : {};
+
+  // Credit / Debit container objects (guard against primitive numbers like credits: 100)
+  const creditContainers = [
+    asObj(data.credits),
+    asObj(data.credit),
+    asObj(data.credit_breakdown),
+    asObj(data.for_you),
+    asObj(data.for_courier),
+    asObj(data.receivables),
+    asObj(wallet.credits),
+    asObj(wallet.credit),
+    asObj(wallet.credit_breakdown),
+    asObj(summary.credits),
+    asObj(summary.credit),
+    asObj(summary.credit_breakdown),
+    asObj(breakdown.credits),
+    asObj(breakdown.credit),
+    asObj(buckets.credits),
+    asObj(buckets.credit),
+    asObj(totals.credits),
+    asObj(totals.credit),
+    asObj(statement.credits),
+    asObj(statement.credit),
+  ].filter((o) => Object.keys(o).length > 0);
+
+  const debitContainers = [
+    asObj(data.debits),
+    asObj(data.debit),
+    asObj(data.debit_breakdown),
+    asObj(data.against_you),
+    asObj(data.on_you),
+    asObj(data.on_courier),
+    asObj(data.owed),
+    asObj(data.payables),
+    asObj(data.liabilities),
+    asObj(wallet.debits),
+    asObj(wallet.debit),
+    asObj(wallet.debit_breakdown),
+    asObj(summary.debits),
+    asObj(summary.debit),
+    asObj(summary.debit_breakdown),
+    asObj(breakdown.debits),
+    asObj(breakdown.debit),
+    asObj(buckets.debits),
+    asObj(buckets.debit),
+    asObj(totals.debits),
+    asObj(totals.debit),
+    asObj(statement.debits),
+    asObj(statement.debit),
+  ].filter((o) => Object.keys(o).length > 0);
+
+  const generalContainers = [summary, totals, breakdown, buckets, statement, wallet, data, root].filter(
+    (o) => Object.keys(o).length > 0
+  );
+
+  const creditSearchObjs = [...creditContainers, ...generalContainers];
+  const debitSearchObjs = [...debitContainers, ...generalContainers];
+
+  // Parse transactions first so we can aggregate real ledger rows if summary buckets are missing
   const rawTx: unknown[] = Array.isArray(wallet.transactions)
     ? wallet.transactions
     : Array.isArray(data.transactions)
@@ -334,23 +702,50 @@ export function normalizeWalletResponse(raw: unknown): WalletSummary {
           ? data.ledger
           : Array.isArray(data.entries)
             ? data.entries
-            : [];
+            : Array.isArray(statement.transactions)
+              ? statement.transactions
+              : Array.isArray(statement.entries)
+                ? statement.entries
+                : [];
 
   const transactions: WalletTransaction[] = rawTx
     .filter((entry): entry is AnyRecord => Boolean(entry && typeof entry === 'object'))
     .map((tx, idx) => {
-      const rawAmount = toNum(tx.amount ?? tx.value ?? tx.net_amount, 0);
-      const rawDir = pickStr(tx.direction, tx.entry_type, tx.kind).toLowerCase();
-      const direction: 'credit' | 'debit' =
-        rawDir === 'debit' || rawDir === 'out' || rawDir === 'minus' || rawAmount < 0
-          ? 'debit'
-          : 'credit';
-      const signedAmount =
-        direction === 'debit' && rawAmount > 0 ? -rawAmount : direction === 'credit' && rawAmount < 0 ? Math.abs(rawAmount) : rawAmount;
+      const txType = normalizeWalletTxType(tx.type ?? tx.tx_type ?? tx.entry_type ?? tx.category ?? tx.bucket);
+      const colCredit = toNullableNum(tx.credit ?? tx.credit_amount);
+      const colDebit = toNullableNum(tx.debit ?? tx.debit_amount);
+      const rawAmount =
+        colCredit !== null && colCredit > 0
+          ? colCredit
+          : colDebit !== null && colDebit > 0
+            ? -colDebit
+            : toNum(tx.amount ?? tx.value ?? tx.net_amount, 0);
+      const rawDir = pickStr(tx.direction, tx.side, tx.entry_type, tx.kind).toLowerCase();
+      let direction: 'credit' | 'debit';
+      if (colDebit !== null && colDebit > 0 && !(colCredit !== null && colCredit > 0)) {
+        direction = 'debit';
+      } else if (colCredit !== null && colCredit > 0 && !(colDebit !== null && colDebit > 0)) {
+        direction = 'credit';
+      } else if (
+        rawDir === 'debit' ||
+        rawDir === 'out' ||
+        rawDir === 'minus' ||
+        rawDir === 'owed' ||
+        rawDir === 'against' ||
+        rawAmount < 0
+      ) {
+        direction = 'debit';
+      } else if (rawDir === 'credit' || rawDir === 'in' || rawDir === 'plus' || rawDir === 'for') {
+        direction = 'credit';
+      } else {
+        direction = isDebitTxType(txType) ? 'debit' : 'credit';
+      }
+      const absAmt = Math.abs(rawAmount);
+      const signedAmount = direction === 'debit' ? -absAmt : absAmt;
       return {
         id: pickStr(tx.id, tx.tx_id, tx.entry_id, `tx-${idx + 1}`),
-        type: normalizeWalletTxType(tx.type ?? tx.tx_type ?? tx.category),
-        typeLabel: pickStr(tx.type_label, tx.label_ar, tx.title) || undefined,
+        type: txType,
+        typeLabel: pickStr(tx.type_label, tx.label_ar, tx.title, tx.bucket_label) || undefined,
         amount: signedAmount,
         direction,
         description: pickStr(tx.description, tx.notes, tx.title, tx.label, ''),
@@ -359,138 +754,408 @@ export function normalizeWalletResponse(raw: unknown): WalletSummary {
       };
     });
 
+  // Also check array-based breakdowns from server
+  const arrayCreditItems = [
+    ...extractArrayBreakdown(data.credits),
+    ...extractArrayBreakdown(data.credit_breakdown),
+    ...extractArrayBreakdown(data.credit_items),
+    ...extractArrayBreakdown(summary.credit_items),
+    ...extractArrayBreakdown(summary.credits),
+    ...extractArrayBreakdown(wallet.credit_items),
+  ];
+  const arrayDebitItems = [
+    ...extractArrayBreakdown(data.debits),
+    ...extractArrayBreakdown(data.debit_breakdown),
+    ...extractArrayBreakdown(data.debit_items),
+    ...extractArrayBreakdown(summary.debit_items),
+    ...extractArrayBreakdown(summary.debits),
+    ...extractArrayBreakdown(wallet.debit_items),
+  ];
+  const mixedBreakdownItems = extractArrayBreakdown(data.breakdown ?? wallet.breakdown ?? summary.breakdown);
+  mixedBreakdownItems.forEach((item) => {
+    if (item.direction === 'debit') arrayDebitItems.push(item);
+    else if (item.direction === 'credit') arrayCreditItems.push(item);
+  });
+
   // Credits breakdown («لك»)
-  const totalCommissionEarned = toNum(
-    credits.commissions ??
-      credits.commission ??
-      summary.commissions ??
-      wallet.total_commission_earned ??
-      wallet.commission_total ??
-      wallet.earnings_total ??
-      data.total_commission_earned ??
-      data.commissions_total,
-    0
-  );
-  const explicitSalaryBonus = toNullableNum(
-    credits.salary_bonus ??
-      credits.salary_and_bonus ??
-      summary.salary_bonus ??
-      wallet.total_salary_bonus ??
-      wallet.salary_bonus_total ??
-      data.total_salary_bonus ??
-      data.salary_bonus_total
-  );
-  const salaryPart = toNum(
-    credits.salary ?? summary.salary ?? wallet.salary_total ?? data.salary_total ?? data.salary,
-    0
-  );
-  const bonusPart = toNum(
-    credits.bonus ?? credits.bonuses ?? summary.bonuses ?? wallet.bonus_total ?? data.bonus_total ?? data.bonuses,
-    0
-  );
-  const totalSalaryBonus = explicitSalaryBonus !== null ? explicitSalaryBonus : salaryPart + bonusPart;
-
-  const totalOutOfPocket = toNum(
-    credits.out_of_pocket ??
-      credits.merchant_paid ??
-      summary.out_of_pocket ??
-      wallet.total_out_of_pocket ??
-      wallet.out_of_pocket_total ??
-      wallet.merchant_paid_total ??
-      data.total_out_of_pocket ??
-      data.paid_to_merchant_total,
-    0
+  let totalCommissionEarned = Math.abs(
+    pickFromObjects(creditSearchObjs, [
+      'commissions',
+      'commission',
+      'delivery_commission',
+      'delivery_commissions',
+      'commission_earned',
+      'total_commission_earned',
+      'total_commissions',
+      'total_commission',
+      'commission_total',
+      'commissions_total',
+      'courier_commission',
+      'order_commissions',
+      'earnings_total',
+      'total_earnings',
+      'earnings',
+      'shipping_fees',
+      'delivery_fees',
+    ]) ?? 0
   );
 
-  const explicitTotalCredit = toNullableNum(
-    credits.total ??
-      summary.total_credit ??
-      summary.credits_total ??
-      wallet.total_credit ??
-      wallet.credits_total ??
-      wallet.for_courier_total ??
-      data.total_credit ??
-      data.total_for_courier
+  const explicitSalaryBonus = pickFromObjects(creditSearchObjs, [
+    'salary_bonus',
+    'salary_and_bonus',
+    'salary_and_bonuses',
+    'total_salary_bonus',
+    'salary_bonus_total',
+  ]);
+  const salaryPart =
+    pickFromObjects(creditSearchObjs, [
+      'salary',
+      'fixed_salary',
+      'base_salary',
+      'monthly_salary',
+      'daily_salary',
+      'salary_total',
+      'total_salary',
+      'salary_amount',
+    ]) ?? 0;
+  const bonusPart =
+    pickFromObjects(creditSearchObjs, [
+      'bonus',
+      'bonuses',
+      'bonus_total',
+      'bonuses_total',
+      'total_bonus',
+      'total_bonuses',
+      'bonus_amount',
+      'shift_bonus',
+      'rewards',
+      'reward',
+      'incentives',
+      'incentive',
+    ]) ?? 0;
+  let totalSalaryBonus = Math.abs(
+    explicitSalaryBonus !== null ? explicitSalaryBonus : salaryPart + bonusPart
   );
-  const totalCredit =
-    explicitTotalCredit !== null
-      ? explicitTotalCredit
-      : totalCommissionEarned + totalSalaryBonus + totalOutOfPocket;
+
+  let totalOutOfPocket = Math.abs(
+    pickFromObjects(creditSearchObjs, [
+      'out_of_pocket',
+      'merchant_out_of_pocket',
+      'merchant_paid',
+      'paid_to_merchant',
+      'paid_out_of_pocket',
+      'out_of_pocket_paid',
+      'merchant_cash_paid',
+      'cash_paid_to_merchant',
+      'total_out_of_pocket',
+      'out_of_pocket_total',
+      'merchant_paid_total',
+      'paid_to_merchant_total',
+      'total_merchant_paid',
+      'reimbursements',
+      'reimbursement',
+    ]) ?? 0
+  );
+
+  // Merge any array-based credit items
+  const extraCreditItems: WalletBreakdownItem[] = [];
+  const seenCreditExtraKeys = new Set<string>();
+  const pushExtraCredit = (key: string, label: string, amount: number) => {
+    const cleanAmt = roundMoney(Math.abs(amount));
+    if (cleanAmt < 0.005) return;
+    const normKey = key.trim().toLowerCase();
+    if (seenCreditExtraKeys.has(normKey)) return;
+    seenCreditExtraKeys.add(normKey);
+    extraCreditItems.push({ key: normKey, label: label || labelForBreakdownKey(normKey), amount: cleanAmt });
+  };
+
+  for (const item of arrayCreditItems) {
+    if (item.key.includes('commission') || item.key.includes('earning')) {
+      totalCommissionEarned = roundMoney(totalCommissionEarned + item.amount);
+    } else if (item.key.includes('salary') || item.key.includes('bonus') || item.key.includes('reward') || item.key.includes('incentive')) {
+      totalSalaryBonus = roundMoney(totalSalaryBonus + item.amount);
+    } else if (item.key.includes('pocket') || item.key.includes('merchant_paid') || item.key.includes('paid_to_merchant')) {
+      totalOutOfPocket = roundMoney(totalOutOfPocket + item.amount);
+    } else {
+      pushExtraCredit(item.key, item.label, item.amount);
+    }
+  }
+
+  // Discover any unmapped non-zero numeric keys inside dedicated creditContainers
+  for (const container of creditContainers) {
+    for (const [k, v] of Object.entries(container)) {
+      const lower = k.toLowerCase();
+      if (KNOWN_CREDIT_KEYS.has(lower) || lower.includes('total') || lower.includes('count') || lower.includes('id')) {
+        continue;
+      }
+      const n = toNullableNum(v);
+      if (n !== null && Math.abs(n) >= 0.005) {
+        pushExtraCredit(lower, labelForBreakdownKey(lower), n);
+      }
+    }
+  }
 
   // Debits breakdown («عليك»)
-  const totalCodCollected = toNum(
-    debits.cod_unremitted ??
-      debits.cod_pending ??
-      debits.custody_cod ??
-      debits.cod ??
-      summary.cod_unremitted ??
-      wallet.cod_unremitted ??
-      wallet.pending_cod ??
-      wallet.custody_cod ??
-      wallet.total_cod_collected ??
-      wallet.cod_total ??
-      data.cod_unremitted ??
-      data.total_cod_collected,
-    0
-  );
-  const explicitAdvancesDeductions = toNullableNum(
-    debits.advances_deductions ??
-      debits.advances_and_deductions ??
-      summary.advances_deductions ??
-      wallet.total_advances_deductions ??
-      wallet.advances_deductions_total ??
-      data.total_advances_deductions ??
-      data.advances_and_deductions
-  );
-  const advancesPart = toNum(
-    debits.advances ?? summary.advances ?? wallet.advances_total ?? data.advances_total ?? data.advances,
-    0
-  );
-  const deductionsPart = toNum(
-    debits.deductions ?? summary.deductions ?? wallet.deductions_total ?? data.deductions_total ?? data.deductions,
-    0
-  );
-  const totalAdvancesDeductions =
-    explicitAdvancesDeductions !== null ? explicitAdvancesDeductions : advancesPart + deductionsPart;
-
-  const totalShortage = toNum(
-    debits.shortage ??
-      debits.deficit ??
-      summary.shortage ??
-      wallet.total_shortage ??
-      wallet.shortage_total ??
-      data.total_shortage ??
-      data.shortage_total ??
-      data.deficit_total,
-    0
+  let totalCodCollected = Math.abs(
+    pickFromObjects(debitSearchObjs, [
+      'cod_unremitted',
+      'unremitted_cod',
+      'cod_pending',
+      'pending_cod',
+      'pending_cod_total',
+      'custody_cod',
+      'cod_custody',
+      'cash_custody',
+      'custody',
+      'custody_amount',
+      'custody_total',
+      'cash_on_hand',
+      'cash_in_hand',
+      'cod_collected',
+      'collected_cod',
+      'total_cod_collected',
+      'total_cod',
+      'cod_total',
+      'cod_due',
+      'due_cod',
+      'cod_balance',
+      'cod_liability',
+      'unsettled_cod',
+      'wallet_cod',
+      'cod',
+    ]) ?? 0
   );
 
-  const explicitTotalDebit = toNullableNum(
-    debits.total ??
-      summary.total_debit ??
-      summary.debits_total ??
-      wallet.total_debit ??
-      wallet.debits_total ??
-      wallet.owed_total ??
-      data.total_debit ??
-      data.total_on_courier
+  const explicitAdvancesDeductions = pickFromObjects(debitSearchObjs, [
+    'advances_deductions',
+    'advances_and_deductions',
+    'deductions_and_advances',
+    'total_advances_deductions',
+    'advances_deductions_total',
+  ]);
+  const advancesPart =
+    pickFromObjects(debitSearchObjs, [
+      'advances',
+      'advance',
+      'advances_total',
+      'total_advances',
+      'advances_amount',
+      'cash_advances',
+      'salary_advances',
+      'loans',
+      'loan',
+      'total_loans',
+    ]) ?? 0;
+  const deductionsPart =
+    pickFromObjects(debitSearchObjs, [
+      'deductions',
+      'deduction',
+      'deductions_total',
+      'total_deductions',
+      'deductions_amount',
+      'penalties',
+      'penalty',
+      'total_penalties',
+      'fines',
+      'fine',
+      'total_fines',
+      'discounts',
+    ]) ?? 0;
+  let totalAdvancesDeductions = Math.abs(
+    explicitAdvancesDeductions !== null ? explicitAdvancesDeductions : advancesPart + deductionsPart
   );
-  const totalDebit =
-    explicitTotalDebit !== null
-      ? explicitTotalDebit
-      : totalCodCollected + totalAdvancesDeductions + totalShortage;
 
-  const explicitNetBalance = toNullableNum(
-    summary.net_balance ??
-      wallet.net_balance ??
-      wallet.final_net ??
-      wallet.balance ??
-      wallet.courier_balance ??
-      data.net_balance ??
-      data.final_net ??
-      data.balance
+  let totalShortage = Math.abs(
+    pickFromObjects(debitSearchObjs, [
+      'shortage',
+      'shortages',
+      'shortage_amount',
+      'shortage_total',
+      'total_shortage',
+      'cash_shortage',
+      'settlement_shortage',
+      'deficit',
+      'deficits',
+      'deficit_amount',
+      'deficit_total',
+      'total_deficit',
+      'cash_deficit',
+    ]) ?? 0
   );
-  const netBalance = explicitNetBalance !== null ? explicitNetBalance : totalCredit - totalDebit;
+
+  // Merge any array-based debit items
+  const extraDebitItems: WalletBreakdownItem[] = [];
+  const seenDebitExtraKeys = new Set<string>();
+  const pushExtraDebit = (key: string, label: string, amount: number) => {
+    const cleanAmt = roundMoney(Math.abs(amount));
+    if (cleanAmt < 0.005) return;
+    const normKey = key.trim().toLowerCase();
+    if (seenDebitExtraKeys.has(normKey)) return;
+    seenDebitExtraKeys.add(normKey);
+    extraDebitItems.push({ key: normKey, label: label || labelForBreakdownKey(normKey), amount: cleanAmt });
+  };
+
+  for (const item of arrayDebitItems) {
+    if (item.key.includes('cod') || item.key.includes('custody') || item.key.includes('cash_on_hand')) {
+      totalCodCollected = roundMoney(totalCodCollected + item.amount);
+    } else if (item.key.includes('advance') || item.key.includes('deduct') || item.key.includes('loan') || item.key.includes('penalty') || item.key.includes('fine')) {
+      totalAdvancesDeductions = roundMoney(totalAdvancesDeductions + item.amount);
+    } else if (item.key.includes('shortage') || item.key.includes('deficit')) {
+      totalShortage = roundMoney(totalShortage + item.amount);
+    } else {
+      pushExtraDebit(item.key, item.label, item.amount);
+    }
+  }
+
+  // Discover any unmapped non-zero numeric keys inside dedicated debitContainers
+  for (const container of debitContainers) {
+    for (const [k, v] of Object.entries(container)) {
+      const lower = k.toLowerCase();
+      if (KNOWN_DEBIT_KEYS.has(lower) || lower.includes('total') || lower.includes('count') || lower.includes('id')) {
+        continue;
+      }
+      const n = toNullableNum(v);
+      if (n !== null && Math.abs(n) >= 0.005) {
+        pushExtraDebit(lower, labelForBreakdownKey(lower), n);
+      }
+    }
+  }
+
+  // Explicit totals (always stored as non-negative magnitudes)
+  const rawTotalCredit = firstNullableNum(
+    ...creditContainers.map((c) => c.total ?? c.amount ?? c.sum),
+    summary.total_credit,
+    summary.credits_total,
+    summary.credit_total,
+    totals.total_credit,
+    totals.credits_total,
+    totals.credit,
+    totals.credits,
+    wallet.total_credit,
+    wallet.credits_total,
+    wallet.credit_total,
+    wallet.for_courier_total,
+    data.total_credit,
+    data.credits_total,
+    data.total_for_courier,
+    typeof data.credits === 'number' || typeof data.credits === 'string' ? data.credits : null,
+    typeof data.credit === 'number' || typeof data.credit === 'string' ? data.credit : null,
+    root.total_credit
+  );
+  const rawTotalDebit = firstNullableNum(
+    ...debitContainers.map((c) => c.total ?? c.amount ?? c.sum),
+    summary.total_debit,
+    summary.debits_total,
+    summary.debit_total,
+    totals.total_debit,
+    totals.debits_total,
+    totals.debit,
+    totals.debits,
+    wallet.total_debit,
+    wallet.debits_total,
+    wallet.debit_total,
+    wallet.owed_total,
+    data.total_debit,
+    data.debits_total,
+    data.total_on_courier,
+    typeof data.debits === 'number' || typeof data.debits === 'string' ? data.debits : null,
+    typeof data.debit === 'number' || typeof data.debit === 'string' ? data.debit : null,
+    root.total_debit
+  );
+
+  // If totals exist and summary buckets are missing/zero, aggregate directly from real ledger transactions!
+  const knownCreditSumBeforeTx = roundMoney(
+    totalCommissionEarned +
+      totalSalaryBonus +
+      totalOutOfPocket +
+      extraCreditItems.reduce((s, x) => s + x.amount, 0)
+  );
+  const knownDebitSumBeforeTx = roundMoney(
+    totalCodCollected +
+      totalAdvancesDeductions +
+      totalShortage +
+      extraDebitItems.reduce((s, x) => s + x.amount, 0)
+  );
+
+  const txCreditsByType = new Map<WalletTxType, { amount: number; label?: string }>();
+  const txDebitsByType = new Map<WalletTxType, { amount: number; label?: string }>();
+  transactions.forEach((tx) => {
+    const absAmt = Math.abs(tx.amount);
+    if (absAmt < 0.005) return;
+    if (tx.direction === 'credit') {
+      const prev = txCreditsByType.get(tx.type) || { amount: 0, label: tx.typeLabel };
+      txCreditsByType.set(tx.type, {
+        amount: roundMoney(prev.amount + absAmt),
+        label: prev.label || tx.typeLabel,
+      });
+    } else {
+      const prev = txDebitsByType.get(tx.type) || { amount: 0, label: tx.typeLabel };
+      txDebitsByType.set(tx.type, {
+        amount: roundMoney(prev.amount + absAmt),
+        label: prev.label || tx.typeLabel,
+      });
+    }
+  });
+
+  if ((rawTotalCredit === null || Math.abs(rawTotalCredit) > knownCreditSumBeforeTx + 0.005) && knownCreditSumBeforeTx < 0.005 && txCreditsByType.size > 0) {
+    txCreditsByType.forEach((entry, type) => {
+      if (type === 'delivery_commission') totalCommissionEarned = roundMoney(totalCommissionEarned + entry.amount);
+      else if (type === 'salary' || type === 'bonus') totalSalaryBonus = roundMoney(totalSalaryBonus + entry.amount);
+      else if (type === 'merchant_out_of_pocket') totalOutOfPocket = roundMoney(totalOutOfPocket + entry.amount);
+      else pushExtraCredit(`tx_${type}`, entry.label || defaultLabelForTxType(type), entry.amount);
+    });
+  }
+
+  if ((rawTotalDebit === null || Math.abs(rawTotalDebit) > knownDebitSumBeforeTx + 0.005) && knownDebitSumBeforeTx < 0.005 && txDebitsByType.size > 0) {
+    txDebitsByType.forEach((entry, type) => {
+      if (type === 'cod_collection') totalCodCollected = roundMoney(totalCodCollected + entry.amount);
+      else if (type === 'advance' || type === 'deduction') totalAdvancesDeductions = roundMoney(totalAdvancesDeductions + entry.amount);
+      else if (type === 'shortage') totalShortage = roundMoney(totalShortage + entry.amount);
+      else pushExtraDebit(`tx_${type}`, entry.label || defaultLabelForTxType(type), entry.amount);
+    });
+  }
+
+  // Final totals
+  const creditSumAfterTx = roundMoney(
+    totalCommissionEarned +
+      totalSalaryBonus +
+      totalOutOfPocket +
+      extraCreditItems.reduce((s, x) => s + x.amount, 0)
+  );
+  const debitSumAfterTx = roundMoney(
+    totalCodCollected +
+      totalAdvancesDeductions +
+      totalShortage +
+      extraDebitItems.reduce((s, x) => s + x.amount, 0)
+  );
+
+  const totalCredit = rawTotalCredit !== null ? roundMoney(Math.abs(rawTotalCredit)) : creditSumAfterTx;
+  const totalDebit = rawTotalDebit !== null ? roundMoney(Math.abs(rawTotalDebit)) : debitSumAfterTx;
+
+  // Strict Reconciliation: NEVER hide or zero out any real residual difference between header total and lines!
+  const creditResidual = roundMoney(totalCredit - creditSumAfterTx);
+  if (creditResidual > 0.005) {
+    pushExtraCredit('other_credit', 'بنود مستحقة أخرى', creditResidual);
+  }
+  const debitResidual = roundMoney(totalDebit - debitSumAfterTx);
+  if (debitResidual > 0.005) {
+    pushExtraDebit('other_debit', 'التزامات وعُهد أخرى', debitResidual);
+  }
+
+  const explicitNetBalance = firstNullableNum(
+    summary.net_balance,
+    totals.net_balance,
+    wallet.net_balance,
+    wallet.final_net,
+    wallet.balance,
+    wallet.courier_balance,
+    data.net_balance,
+    data.final_net,
+    data.balance,
+    root.net_balance
+  );
+  const netBalance =
+    explicitNetBalance !== null ? roundMoney(explicitNetBalance) : roundMoney(totalCredit - totalDebit);
 
   const contractName =
     pickStr(
@@ -528,12 +1193,14 @@ export function normalizeWalletResponse(raw: unknown): WalletSummary {
     ),
     totalCredit,
     totalDebit,
-    totalCodCollected,
-    totalCommissionEarned,
-    totalSalaryBonus,
-    totalOutOfPocket,
-    totalAdvancesDeductions,
-    totalShortage,
+    totalCodCollected: roundMoney(totalCodCollected),
+    totalCommissionEarned: roundMoney(totalCommissionEarned),
+    totalSalaryBonus: roundMoney(totalSalaryBonus),
+    totalOutOfPocket: roundMoney(totalOutOfPocket),
+    totalAdvancesDeductions: roundMoney(totalAdvancesDeductions),
+    totalShortage: roundMoney(totalShortage),
+    extraCreditItems,
+    extraDebitItems,
     transactions,
   };
 }

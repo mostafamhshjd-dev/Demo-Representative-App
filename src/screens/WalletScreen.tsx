@@ -125,37 +125,69 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
   const absNet = Math.abs(net);
   const routingMeta = getRoutingBadgeMeta(wallet.financialRoutingMode, lang);
 
-  // Credits («لك»)
-  const commission = wallet.totalCommissionEarned || 0;
-  const salaryBonus = wallet.totalSalaryBonus || 0;
-  const outOfPocket = wallet.totalOutOfPocket || 0;
+  // Credits («لك») — ensure every real item is rendered and sum matches totalCredit
+  const commission = Math.abs(wallet.totalCommissionEarned || 0);
+  const salaryBonus = Math.abs(wallet.totalSalaryBonus || 0);
+  const outOfPocket = Math.abs(wallet.totalOutOfPocket || 0);
+  const extraCredits = (wallet.extraCreditItems || []).filter((item) => Math.abs(item.amount) >= 0.005);
+  const creditLinesSum =
+    commission +
+    salaryBonus +
+    outOfPocket +
+    extraCredits.reduce((sum, item) => sum + Math.abs(item.amount), 0);
   const totalCredit =
-    typeof wallet.totalCredit === 'number'
-      ? wallet.totalCredit
-      : commission + salaryBonus + outOfPocket;
+    typeof wallet.totalCredit === 'number' ? Math.abs(wallet.totalCredit) : creditLinesSum;
+  const creditResidual = Math.round((totalCredit - creditLinesSum) * 100) / 100;
+  const displayExtraCredits =
+    creditResidual > 0.005
+      ? [
+          ...extraCredits,
+          {
+            key: 'unclassified_credit',
+            label: lang === 'ar' ? 'بنود مستحقة أخرى' : 'Other Credits',
+            amount: creditResidual,
+          },
+        ]
+      : extraCredits;
 
-  // Debits («عليك»)
-  const codPending = wallet.totalCodCollected || 0;
-  const advancesDeductions = wallet.totalAdvancesDeductions || 0;
-  const shortage = wallet.totalShortage || 0;
+  // Debits («عليك») — ensure every real item is rendered and sum matches totalDebit
+  const codPending = Math.abs(wallet.totalCodCollected || 0);
+  const advancesDeductions = Math.abs(wallet.totalAdvancesDeductions || 0);
+  const shortage = Math.abs(wallet.totalShortage || 0);
+  const extraDebits = (wallet.extraDebitItems || []).filter((item) => Math.abs(item.amount) >= 0.005);
+  const debitLinesSum =
+    codPending +
+    advancesDeductions +
+    shortage +
+    extraDebits.reduce((sum, item) => sum + Math.abs(item.amount), 0);
   const totalDebit =
-    typeof wallet.totalDebit === 'number'
-      ? wallet.totalDebit
-      : codPending + advancesDeductions + shortage;
+    typeof wallet.totalDebit === 'number' ? Math.abs(wallet.totalDebit) : debitLinesSum;
+  const debitResidual = Math.round((totalDebit - debitLinesSum) * 100) / 100;
+  const displayExtraDebits =
+    debitResidual > 0.005
+      ? [
+          ...extraDebits,
+          {
+            key: 'unclassified_debit',
+            label: lang === 'ar' ? 'التزامات وعُهد أخرى' : 'Other Debits',
+            amount: debitResidual,
+          },
+        ]
+      : extraDebits;
 
   return (
-    <div className="max-w-2xl mx-auto px-4 pt-4 pb-28 space-y-4">
+    <div className="max-w-2xl mx-auto px-3 sm:px-4 pt-3.5 sm:pt-4 pb-28 space-y-4">
       {/* Header */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <div className="flex items-start justify-between gap-2 flex-wrap">
+        <div className="flex items-start gap-2.5 min-w-0 flex-1">
           <div className="w-10 h-10 rounded-xl bg-primary/15 text-primary flex items-center justify-center shrink-0">
             <Wallet className="w-5 h-5" />
           </div>
-          <div className="min-w-0">
-            <h2 className="text-base font-extrabold text-on-surface truncate">
+          <div className="min-w-0 flex-1">
+            <h2 className="text-[15px] sm:text-base font-extrabold text-on-surface leading-snug">
               {lang === 'ar' ? 'المحفظة والكشف الموحّد' : 'Unified Courier Wallet'}
             </h2>
-            <p className="text-[11px] text-on-surface-variant truncate">
+            <p className="text-[11px] text-on-surface-variant leading-snug">
               {lang === 'ar'
                 ? 'تفاصيل لك وعليك والصافي النهائي'
                 : 'Credits, debits, and final net statement'}
@@ -290,7 +322,7 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
               <span className="text-on-surface-variant font-bold">
                 {lang === 'ar' ? 'عمولات التوصيل' : 'Commissions'}
               </span>
-              <span className="font-telemetry font-extrabold text-on-surface tabular-nums">
+              <span className="font-telemetry font-extrabold text-on-surface tabular-nums shrink-0">
                 {formatMoney(commission)} {curr}
               </span>
             </div>
@@ -298,7 +330,7 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
               <span className="text-on-surface-variant font-bold">
                 {lang === 'ar' ? 'راتب / مكافآت' : 'Salary / Bonuses'}
               </span>
-              <span className="font-telemetry font-extrabold text-on-surface tabular-nums">
+              <span className="font-telemetry font-extrabold text-on-surface tabular-nums shrink-0">
                 {formatMoney(salaryBonus)} {curr}
               </span>
             </div>
@@ -306,54 +338,76 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
               <span className="text-on-surface-variant font-bold">
                 {lang === 'ar' ? 'مدفوع للتاجر' : 'Paid to Merchant'}
               </span>
-              <span className="font-telemetry font-extrabold text-on-surface tabular-nums">
+              <span className="font-telemetry font-extrabold text-on-surface tabular-nums shrink-0">
                 {formatMoney(outOfPocket)} {curr}
               </span>
             </div>
+            {displayExtraCredits.map((item) => (
+              <div
+                key={item.key}
+                className="flex items-center justify-between gap-2 pt-1 border-t border-outline-variant/15"
+              >
+                <span className="text-primary font-bold leading-snug">{item.label}</span>
+                <span className="font-telemetry font-extrabold text-primary tabular-nums shrink-0">
+                  {formatMoney(item.amount)} {curr}
+                </span>
+              </div>
+            ))}
           </div>
         </section>
 
         {/* Debits Card («عليك») */}
         <section className="rounded-2xl bg-surface-container-low border border-tertiary/30 p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2 pb-2 border-b border-outline-variant/25">
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-outline-variant/25 flex-wrap">
             <div className="flex items-center gap-2">
-              <div className="w-7 h-7 rounded-lg bg-tertiary/15 text-tertiary flex items-center justify-center">
+              <div className="w-7 h-7 rounded-lg bg-tertiary/15 text-tertiary flex items-center justify-center shrink-0">
                 <ArrowUpRight className="w-4 h-4" />
               </div>
               <h3 className="text-sm font-extrabold text-tertiary">
                 {lang === 'ar' ? 'عليك (التزاماتك)' : 'Debits (Owed)'}
               </h3>
             </div>
-            <span className="font-telemetry text-sm font-extrabold text-tertiary tabular-nums">
+            <span className="font-telemetry text-sm font-extrabold text-tertiary tabular-nums shrink-0">
               -{formatMoney(totalDebit)} {curr}
             </span>
           </div>
 
           <div className="space-y-2 text-xs">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-on-surface-variant font-bold">
+              <span className="text-on-surface-variant font-bold leading-snug">
                 {lang === 'ar' ? 'COD غير مورّد / عُهد' : 'Unremitted COD / Custody'}
               </span>
-              <span className="font-telemetry font-extrabold text-on-surface tabular-nums">
+              <span className="font-telemetry font-extrabold text-on-surface tabular-nums shrink-0">
                 {formatMoney(codPending)} {curr}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-on-surface-variant font-bold">
+              <span className="text-on-surface-variant font-bold leading-snug">
                 {lang === 'ar' ? 'سُلف / خصومات' : 'Advances / Deductions'}
               </span>
-              <span className="font-telemetry font-extrabold text-on-surface tabular-nums">
+              <span className="font-telemetry font-extrabold text-on-surface tabular-nums shrink-0">
                 {formatMoney(advancesDeductions)} {curr}
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-on-surface-variant font-bold">
+              <span className="text-on-surface-variant font-bold leading-snug">
                 {lang === 'ar' ? 'عجز' : 'Shortage'}
               </span>
-              <span className="font-telemetry font-extrabold text-on-surface tabular-nums">
+              <span className="font-telemetry font-extrabold text-on-surface tabular-nums shrink-0">
                 {formatMoney(shortage)} {curr}
               </span>
             </div>
+            {displayExtraDebits.map((item) => (
+              <div
+                key={item.key}
+                className="flex items-center justify-between gap-2 pt-1 border-t border-outline-variant/15"
+              >
+                <span className="text-tertiary font-bold leading-snug">{item.label}</span>
+                <span className="font-telemetry font-extrabold text-tertiary tabular-nums shrink-0">
+                  {formatMoney(item.amount)} {curr}
+                </span>
+              </div>
+            ))}
           </div>
         </section>
       </div>
