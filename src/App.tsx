@@ -1298,12 +1298,25 @@ export default function App() {
       if (isSingleMapDelivery) {
         const mappedOutcome =
           payloadWithGps.status === 'delivered'
-            ? 'delivered'
+            ? 'full_delivered'
             : payloadWithGps.status === 'partial_return'
-              ? 'partial'
+              ? 'partial_delivered'
               : 'rejected';
+        const rawShipmentId = String(payloadWithGps.shipment_id ?? '')
+          .trim()
+          .replace(/^batch-/i, '');
+        if (!rawShipmentId || /^(stop|order)-/i.test(rawShipmentId)) {
+          throw new Error(
+            lang === 'ar'
+              ? 'تعذر تحديد رقم الشحنة (shipment_id) لهذا الطلب'
+              : 'Could not determine shipment_id for this order'
+          );
+        }
+        const resolvedShipmentId = /^\d+$/.test(rawShipmentId)
+          ? Number(rawShipmentId)
+          : rawShipmentId;
         await webstackApi.recordDeliveryOutcome({
-          shipment_id: payloadWithGps.shipment_id,
+          shipment_id: resolvedShipmentId,
           tracking_number: payloadWithGps.tracking_number,
           outcome: mappedOutcome,
           reason: payloadWithGps.reason,
@@ -2006,13 +2019,26 @@ export default function App() {
       if (deliveringStopId) return;
       setDeliveringStopId(stop.id);
       try {
+        const candidateId = [stop.shipmentId, stop.shipmentTask?.id, stop.id]
+          .map((v) => String(v ?? '').trim().replace(/^batch-/i, ''))
+          .find((v) => v && !/^(stop|order)-/i.test(v));
+        if (!candidateId) {
+          throw new Error(
+            lang === 'ar'
+              ? 'تعذر تحديد رقم الشحنة (shipment_id) لهذا الطلب'
+              : 'Could not determine shipment_id for this order'
+          );
+        }
+        const resolvedShipmentId = /^\d+$/.test(candidateId)
+          ? Number(candidateId)
+          : candidateId;
         const freshPt = await captureFreshGps(courierLocation);
         setCourierLocation(freshPt);
         await webstackApi.recordDeliveryOutcome({
-          shipment_id: stop.shipmentId,
+          shipment_id: resolvedShipmentId,
           tracking_number: stop.trackingNumber,
           courier_user_id: courier.id,
-          outcome: 'delivered',
+          outcome: 'full_delivered',
           collected_amount: stop.isPrepaid ? 0 : stop.codAmount,
           lat: freshPt.lat,
           lng: freshPt.lng,

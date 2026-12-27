@@ -1,7 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import * as maplibregl from 'maplibre-gl';
-import type { GeoJSONSource, Map as MapLibreMap, Marker, StyleSpecification } from 'maplibre-gl';
-import 'maplibre-gl/dist/maplibre-gl.css';
+import L from 'leaflet';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -42,45 +40,12 @@ import {
   mergeActiveRouteAndDirectTasks,
 } from '../utils/dispatchAdapters';
 
-const RTL_PLUGIN_URL =
-  'https://cdn.jsdelivr.net/npm/@mapbox/mapbox-gl-rtl-text@0.2.3/mapbox-gl-rtl-text.min.js';
-const OPENFREEMAP_BRIGHT_STYLE = 'https://tiles.openfreemap.org/styles/bright';
-
-const OSM_FALLBACK_STYLE: StyleSpecification = {
-  version: 8,
-  sources: {
-    osm: {
-      type: 'raster',
-      tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-      tileSize: 256,
-      maxzoom: 19,
-      attribution: '© OpenStreetMap',
-    },
-  },
-  layers: [{ id: 'osm-tiles', type: 'raster', source: 'osm', minzoom: 0, maxzoom: 19 }],
-};
-
-const ESRI_SATELLITE_STYLE: StyleSpecification = {
-  version: 8,
-  sources: {
-    esri: {
-      type: 'raster',
-      tiles: [
-        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-      ],
-      tileSize: 256,
-      maxzoom: 17,
-      attribution: '© Esri',
-    },
-  },
-  layers: [{ id: 'esri-tiles', type: 'raster', source: 'esri', minzoom: 0, maxzoom: 17 }],
-};
-
-const ROUTE_SOURCE_ID = 'active-osrm-route-source';
-const ROUTE_LAYER_ID = 'active-osrm-route-layer';
+const OSM_TILE_URL = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
+const ESRI_SATELLITE_URL =
+  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
 
 interface OsrmRouteResult {
-  geometry: GeoJSON.LineString;
+  coords: Array<[number, number]>; // Leaflet [lat, lng]
   distanceKm: number;
   durationMin: number;
 }
@@ -91,16 +56,36 @@ function makeRouteCacheKey(from: GeoPoint, toLat: number, toLng: number): string
   return `${from.lat.toFixed(3)},${from.lng.toFixed(3)}->${toLat.toFixed(4)},${toLng.toFixed(4)}`;
 }
 
-function ensureRtlPluginInitialized() {
-  try {
-    if (maplibregl.getRTLTextPluginStatus() === 'unavailable') {
-      void maplibregl.setRTLTextPlugin(RTL_PLUGIN_URL, true).catch(() => {
-        // Silently ignore if CDN is blocked offline
-      });
-    }
-  } catch {
-    // Ignore duplicate registration errors
-  }
+function createCourierIcon(): L.DivIcon {
+  return L.divIcon({
+    className: 'ws-delivery-courier-pin',
+    html:
+      '<div class="relative flex items-center justify-center w-6 h-6">' +
+      '<span class="absolute w-7 h-7 rounded-full bg-sky-500/30 animate-ping"></span>' +
+      '<span class="relative w-4 h-4 rounded-full bg-sky-500 border-2 border-white shadow-lg"></span>' +
+      '</div>',
+    iconSize: [24, 24],
+    iconAnchor: [12, 12],
+  });
+}
+
+function createTargetIcon(
+  kind: 'merchant' | 'customer',
+  labelText: string,
+  isSelected: boolean
+): L.DivIcon {
+  const bg = kind === 'merchant' ? 'bg-amber-500' : 'bg-emerald-500';
+  const ring = isSelected
+    ? kind === 'merchant'
+      ? 'scale-110 ring-4 ring-amber-400/45'
+      : 'scale-110 ring-4 ring-emerald-400/45'
+    : '';
+  return L.divIcon({
+    className: 'ws-delivery-target-pin',
+    html: `<div class="flex items-center justify-center w-10 h-10 rounded-full border-2 border-white shadow-lg font-extrabold text-xs text-white transition-transform ${bg} ${ring}">${labelText}</div>`,
+    iconSize: [40, 40],
+    iconAnchor: [20, 20],
+  });
 }
 
 interface DeliveryMapScreenProps {
@@ -149,17 +134,17 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
   onOpenOutcomeSheet,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const mapRef = useRef<MapLibreMap | null>(null);
-  const courierMarkerRef = useRef<Marker | null>(null);
-  const stopMarkersRef = useRef<globalThis.Map<string, Marker>>(new globalThis.Map());
-  const usedOsmFallbackRef = useRef<boolean>(false);
-  const currentStyleModeRef = useRef<'street' | 'satellite'>('street');
+  const mapRef = useRef<L.Map | null>(null);
+  const streetLayerRef = useRef<L.TileLayer | null>(null);
+  const satelliteLayerRef = useRef<L.TileLayer | null>(null);
+  const courierMarkerRef = useRef<L.Marker | null>(null);
+  const stopMarkersRef = useRef<Map<string, L.Marker>>(new Map());
+  const routeLineRef = useRef<L.Polyline | null>(null);
   const routeAbortRef = useRef<AbortController | null>(null);
   const courierLocRef = useRef<GeoPoint>(courierLocation);
   courierLocRef.current = courierLocation;
 
   const [mapReady, setMapReady] = useState(false);
-  const [styleEpoch, setStyleEpoch] = useState(0);
   const [satelliteMode, setSatelliteMode] = useState(false);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [routeLoading, setRouteLoading] = useState(false);
@@ -184,9 +169,9 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
     [pickedUpStopIds]
   );
 
-  // Strict Two-Stage State Machine (Talabat / DoorDash):
-  // Stage 1: If ANY active stop is not yet picked up => target ONLY the merchant pickup point; HIDE all customer pins.
-  // Stage 2: Once picked up => remove merchant pin & route; target ONLY customer delivery stop(s).
+  // Strict Two-Stage State Machine:
+  // Stage 1: Before merchant pickup => target ONLY the merchant pickup point; HIDE all customer pins.
+  // Stage 2: After pickup => remove merchant pin & route; target ONLY customer delivery stop(s).
   const { stage, stageTargets } = useMemo<{
     stage: 'pickup' | 'delivery' | 'idle';
     stageTargets: MapPinTarget[];
@@ -237,7 +222,7 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
     return { stage: 'idle', stageTargets: [] };
   }, [activeStops, isStopPickedUp, lang]);
 
-  // Pins actually plotted on the map (ONLY targets with valid coordinates — NEVER random pins)
+  // Pins actually plotted on the map (ONLY valid coordinates — NEVER random pins)
   const mapPins = useMemo(
     () => stageTargets.filter((t) => t.hasCoords && t.lat !== null && t.lng !== null),
     [stageTargets]
@@ -269,160 +254,126 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
     [stageTargets, selectedKey]
   );
 
-  const drawRouteGeoJson = useCallback(
-    (geometry: GeoJSON.LineString | null, kind: 'merchant' | 'customer' = 'customer') => {
+  const drawRoutePolyline = useCallback(
+    (coords: Array<[number, number]> | null, kind: 'merchant' | 'customer' = 'customer') => {
       const map = mapRef.current;
-      if (!map || !map.isStyleLoaded()) return;
+      if (!map) return;
 
-      const emptyData: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
-      const nextData: GeoJSON.FeatureCollection = geometry
-        ? {
-            type: 'FeatureCollection',
-            features: [{ type: 'Feature', properties: {}, geometry }],
-          }
-        : emptyData;
-
-      const color = kind === 'merchant' ? '#F59E0B' : '#10B981';
-      const existing = map.getSource(ROUTE_SOURCE_ID) as GeoJSONSource | undefined;
-      if (existing) {
-        existing.setData(nextData);
-        try {
-          if (map.getLayer(ROUTE_LAYER_ID)) {
-            map.setPaintProperty(ROUTE_LAYER_ID, 'line-color', color);
-          }
-        } catch {
-          // ignore
+      if (!coords || coords.length < 2) {
+        if (routeLineRef.current) {
+          routeLineRef.current.remove();
+          routeLineRef.current = null;
         }
         return;
       }
 
-      map.addSource(ROUTE_SOURCE_ID, {
-        type: 'geojson',
-        data: nextData,
-      });
+      const color = kind === 'merchant' ? '#F59E0B' : '#10B981';
+      if (routeLineRef.current) {
+        routeLineRef.current.setLatLngs(coords);
+        routeLineRef.current.setStyle({ color, weight: 5, opacity: 0.92 });
+        return;
+      }
 
-      map.addLayer({
-        id: ROUTE_LAYER_ID,
-        type: 'line',
-        source: ROUTE_SOURCE_ID,
-        layout: {
-          'line-join': 'round',
-          'line-cap': 'round',
-        },
-        paint: {
-          'line-color': color,
-          'line-width': 5,
-          'line-opacity': 0.92,
-        },
-      });
+      routeLineRef.current = L.polyline(coords, {
+        color,
+        weight: 5,
+        opacity: 0.92,
+        lineJoin: 'round',
+        lineCap: 'round',
+      }).addTo(map);
     },
     []
   );
 
-  // Initialize MapLibre map ONCE (max 2D performance, fadeDuration: 0, maxPitch: 0, RTL plugin first)
+  // Initialize lightweight Leaflet map ONCE (< 1s startup)
   useEffect(() => {
-    if (!containerRef.current || mapRef.current) return;
+    const el = containerRef.current;
+    if (!el || mapRef.current) return;
 
-    ensureRtlPluginInitialized();
-
-    const map = new maplibregl.Map({
-      container: containerRef.current,
-      style: OPENFREEMAP_BRIGHT_STYLE,
-      center: [courierLocRef.current.lng, courierLocRef.current.lat],
-      zoom: 13.5,
-      maxPitch: 0,
-      pitchWithRotate: false,
-      fadeDuration: 0,
+    const map = L.map(el, {
+      center: [courierLocRef.current.lat, courierLocRef.current.lng],
+      zoom: 14,
+      maxZoom: 19,
+      zoomControl: false,
       attributionControl: false,
+      preferCanvas: true,
     });
-
     mapRef.current = map;
 
-    const applyOsmFallback = () => {
-      if (usedOsmFallbackRef.current || currentStyleModeRef.current === 'satellite') return;
-      usedOsmFallbackRef.current = true;
-      try {
-        map.setStyle(OSM_FALLBACK_STYLE);
-      } catch {
-        // ignore
-      }
-    };
-
-    const styleTimeout = window.setTimeout(() => {
-      if (!map.isStyleLoaded() && currentStyleModeRef.current === 'street') {
-        applyOsmFallback();
-      }
-    }, 6500);
-
-    map.on('load', () => {
-      window.clearTimeout(styleTimeout);
-      setMapReady(true);
-      setStyleEpoch((n) => n + 1);
+    const streetLayer = L.tileLayer(OSM_TILE_URL, {
+      maxZoom: 19,
+      subdomains: ['a', 'b', 'c'],
+      crossOrigin: true,
+    });
+    const satelliteLayer = L.tileLayer(ESRI_SATELLITE_URL, {
+      maxNativeZoom: 17,
+      maxZoom: 19,
+      crossOrigin: true,
     });
 
-    map.on('style.load', () => {
-      setMapReady(true);
-      setStyleEpoch((n) => n + 1);
-    });
+    streetLayerRef.current = streetLayer;
+    satelliteLayerRef.current = satelliteLayer;
+    streetLayer.addTo(map);
 
-    map.on('error', (e: { error?: { message?: string } }) => {
-      const msg = String(e?.error?.message || '').toLowerCase();
-      if (
-        currentStyleModeRef.current === 'street' &&
-        !usedOsmFallbackRef.current &&
-        (msg.includes('openfreemap') || msg.includes('failed to fetch') || msg.includes('style'))
-      ) {
-        applyOsmFallback();
-      }
-    });
+    courierMarkerRef.current = L.marker(
+      [courierLocRef.current.lat, courierLocRef.current.lng],
+      { icon: createCourierIcon(), zIndexOffset: 500 }
+    ).addTo(map);
 
-    // Persistent courier marker (updated in-place with setLngLat)
-    const courierEl = document.createElement('div');
-    courierEl.className = 'relative flex items-center justify-center w-6 h-6';
-    courierEl.innerHTML =
-      '<span class="absolute w-7 h-7 rounded-full bg-sky-500/30 animate-ping"></span>' +
-      '<span class="relative w-4 h-4 rounded-full bg-sky-500 border-2 border-white shadow-lg"></span>';
-    courierMarkerRef.current = new maplibregl.Marker({ element: courierEl, anchor: 'center' })
-      .setLngLat([courierLocRef.current.lng, courierLocRef.current.lat])
-      .addTo(map);
+    setMapReady(true);
+
+    const resizeTimer = window.setTimeout(() => {
+      map.invalidateSize();
+    }, 120);
 
     return () => {
-      window.clearTimeout(styleTimeout);
+      window.clearTimeout(resizeTimer);
       routeAbortRef.current?.abort();
+      if (routeLineRef.current) {
+        routeLineRef.current.remove();
+        routeLineRef.current = null;
+      }
       stopMarkersRef.current.forEach((m) => m.remove());
       stopMarkersRef.current.clear();
       courierMarkerRef.current?.remove();
       courierMarkerRef.current = null;
+      streetLayerRef.current = null;
+      satelliteLayerRef.current = null;
       map.remove();
       mapRef.current = null;
     };
   }, []);
 
-  // Update courier marker position in-place WITHOUT recreating map or markers
+  // Update courier marker smoothly in-place via setLatLng()
   useEffect(() => {
     if (!courierMarkerRef.current) return;
-    courierMarkerRef.current.setLngLat([courierLocation.lng, courierLocation.lat]);
+    courierMarkerRef.current.setLatLng([courierLocation.lat, courierLocation.lng]);
   }, [courierLocation.lat, courierLocation.lng]);
 
-  // Toggle Satellite / Street style safely
+  // One-tap instant toggle between Street (OSM) and Satellite (Esri World Imagery)
   const handleToggleSatellite = () => {
     const map = mapRef.current;
-    if (!map) return;
+    const street = streetLayerRef.current;
+    const sat = satelliteLayerRef.current;
+    if (!map || !street || !sat) return;
+
     const next = !satelliteMode;
     setSatelliteMode(next);
-    currentStyleModeRef.current = next ? 'satellite' : 'street';
     if (next) {
-      map.setStyle(ESRI_SATELLITE_STYLE);
+      if (map.hasLayer(street)) map.removeLayer(street);
+      if (!map.hasLayer(sat)) sat.addTo(map);
+      sat.bringToBack();
     } else {
-      usedOsmFallbackRef.current = false;
-      map.setStyle(OPENFREEMAP_BRIGHT_STYLE);
+      if (map.hasLayer(sat)) map.removeLayer(sat);
+      if (!map.hasLayer(street)) street.addTo(map);
+      street.bringToBack();
     }
   };
 
   // Sync stop markers strictly matching the active stage (Stage 1 = merchant ONLY, Stage 2 = customer ONLY)
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    if (!map || !mapReady) return;
 
     const currentKeys = new Set(mapPins.map((p) => p.key));
     stopMarkersRef.current.forEach((marker, key) => {
@@ -435,55 +386,40 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
     mapPins.forEach((pin) => {
       if (pin.lat === null || pin.lng === null) return;
       const isSelected = pin.key === selectedTarget?.key;
+      const labelText = pin.kind === 'merchant' ? 'م' : String(pin.stop.stopOrder);
+      const icon = createTargetIcon(pin.kind, labelText, isSelected);
       const existing = stopMarkersRef.current.get(pin.key);
-      const pinClasses = `flex items-center justify-center w-10 h-10 rounded-full border-2 border-white shadow-lg font-extrabold text-xs text-white transition-transform ${
-        pin.kind === 'merchant' ? 'bg-amber-500' : 'bg-emerald-500'
-      } ${
-        isSelected
-          ? pin.kind === 'merchant'
-            ? 'scale-120 ring-4 ring-amber-400/45'
-            : 'scale-120 ring-4 ring-emerald-400/45'
-          : ''
-      }`;
 
       if (existing) {
-        existing.setLngLat([pin.lng, pin.lat]);
-        const badge = existing.getElement().querySelector('[data-pin-circle]') as HTMLElement | null;
-        if (badge) {
-          badge.className = pinClasses;
-          badge.textContent = pin.kind === 'merchant' ? 'م' : String(pin.stop.stopOrder);
-        }
+        existing.setLatLng([pin.lat, pin.lng]);
+        existing.setIcon(icon);
         return;
       }
 
-      const wrapper = document.createElement('button');
-      wrapper.type = 'button';
-      wrapper.className = 'cursor-pointer border-0 bg-transparent p-0';
-      const circle = document.createElement('div');
-      circle.setAttribute('data-pin-circle', '1');
-      circle.className = pinClasses;
-      circle.textContent = pin.kind === 'merchant' ? 'م' : String(pin.stop.stopOrder);
-      wrapper.appendChild(circle);
-      wrapper.addEventListener('click', () => {
+      const marker = L.marker([pin.lat, pin.lng], {
+        icon,
+        zIndexOffset: isSelected ? 400 : 250,
+      }).addTo(map);
+      marker.on('click', () => {
         setSelectedKey(pin.key);
       });
-
-      const marker = new maplibregl.Marker({ element: wrapper, anchor: 'center' })
-        .setLngLat([pin.lng, pin.lat])
-        .addTo(map);
       stopMarkersRef.current.set(pin.key, marker);
     });
-  }, [mapPins, selectedTarget?.key]);
+  }, [mapPins, mapReady, selectedTarget?.key]);
 
-  // Fetch & draw OSRM route strictly for the active stage target
+  // Fetch & draw cached OSRM route line strictly for the active stage target
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
 
-    // Immediately clear previous route line when target is absent or lacks coords
-    if (!selectedTarget || !selectedTarget.hasCoords || selectedTarget.lat === null || selectedTarget.lng === null) {
+    if (
+      !selectedTarget ||
+      !selectedTarget.hasCoords ||
+      selectedTarget.lat === null ||
+      selectedTarget.lng === null
+    ) {
       routeAbortRef.current?.abort();
-      drawRouteGeoJson(null);
+      drawRoutePolyline(null);
       setActiveRouteInfo(null);
       setRouteLoading(false);
       return;
@@ -498,13 +434,15 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
 
     const fitToTarget = () => {
       try {
-        const bounds = new maplibregl.LngLatBounds()
-          .extend([from.lng, from.lat])
-          .extend([toLng, toLat]);
+        const bounds = L.latLngBounds([
+          [from.lat, from.lng],
+          [toLat, toLng],
+        ]);
         map.fitBounds(bounds, {
-          padding: { top: 88, bottom: 280, left: 50, right: 50 },
-          maxZoom: 15.5,
-          duration: 380,
+          paddingTopLeft: [44, 86],
+          paddingBottomRight: [44, 290],
+          maxZoom: 16,
+          animate: true,
         });
       } catch {
         // ignore
@@ -512,7 +450,7 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
     };
 
     if (cached) {
-      drawRouteGeoJson(cached.geometry, targetKind);
+      drawRoutePolyline(cached.coords, targetKind);
       setActiveRouteInfo({
         distanceKm: cached.distanceKm,
         durationMin: cached.durationMin,
@@ -521,8 +459,7 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
       return;
     }
 
-    // Clear stale previous stage route while fetching the new stage route
-    drawRouteGeoJson(null, targetKind);
+    drawRoutePolyline(null, targetKind);
     routeAbortRef.current?.abort();
     const controller = new AbortController();
     routeAbortRef.current = controller;
@@ -534,14 +471,16 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         const first = data?.routes?.[0];
-        if (!first?.geometry) throw new Error('no route');
+        const rawCoords = first?.geometry?.coordinates as Array<[number, number]> | undefined;
+        if (!rawCoords || rawCoords.length < 2) throw new Error('no route');
+        const leafletCoords: Array<[number, number]> = rawCoords.map(([lng, lat]) => [lat, lng]);
         const result: OsrmRouteResult = {
-          geometry: first.geometry as GeoJSON.LineString,
+          coords: leafletCoords,
           distanceKm: (Number(first.distance) || 0) / 1000,
           durationMin: Math.max(1, Math.round((Number(first.duration) || 0) / 60)),
         };
         osrmRouteCache.set(cacheKey, result);
-        drawRouteGeoJson(result.geometry, targetKind);
+        drawRoutePolyline(result.coords, targetKind);
         setActiveRouteInfo({
           distanceKm: result.distanceKm,
           durationMin: result.durationMin,
@@ -550,14 +489,11 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
       .catch((err) => {
         if ((err as { name?: string })?.name === 'AbortError') return;
         const straightKm = calculateHaversineKm(from.lat, from.lng, toLat, toLng);
-        drawRouteGeoJson(
-          {
-            type: 'LineString',
-            coordinates: [
-              [from.lng, from.lat],
-              [toLng, toLat],
-            ],
-          },
+        drawRoutePolyline(
+          [
+            [from.lat, from.lng],
+            [toLat, toLng],
+          ],
           targetKind
         );
         setActiveRouteInfo({
@@ -572,22 +508,19 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
     fitToTarget();
   }, [
     mapReady,
-    styleEpoch,
     selectedTarget?.key,
     selectedTarget?.kind,
     selectedTarget?.hasCoords,
     selectedTarget?.lat,
     selectedTarget?.lng,
-    drawRouteGeoJson,
+    drawRoutePolyline,
   ]);
 
   const handleRecenter = () => {
     const map = mapRef.current;
     if (!map) return;
-    map.easeTo({
-      center: [courierLocRef.current.lng, courierLocRef.current.lat],
-      zoom: 14.5,
-      duration: 280,
+    map.setView([courierLocRef.current.lat, courierLocRef.current.lng], 15, {
+      animate: true,
     });
   };
 
@@ -609,17 +542,17 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
 
   return (
     <div className="relative w-full h-[calc(100dvh-60px-68px)] min-h-[460px] bg-surface overflow-hidden">
-      {/* MapLibre Canvas */}
-      <div ref={containerRef} className="w-full h-full" />
+      {/* Lightweight Leaflet Canvas */}
+      <div ref={containerRef} className="w-full h-full z-0" />
 
       {/* Top Floating Controls + Stage Status Pill */}
-      <div className="absolute top-3 inset-x-3 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+      <div className="absolute top-3 inset-x-3 z-[400] flex flex-wrap items-center justify-between gap-2 pointer-events-none">
         <div
           className={`pointer-events-auto inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-2xl backdrop-blur-md border shadow-lg text-[11px] sm:text-xs font-extrabold leading-tight ${
             stage === 'pickup'
-              ? 'bg-amber-500/90 text-white border-amber-300/60'
+              ? 'bg-amber-500/95 text-white border-amber-300/60'
               : stage === 'delivery'
-                ? 'bg-emerald-600/90 text-white border-emerald-300/60'
+                ? 'bg-emerald-600/95 text-white border-emerald-300/60'
                 : 'bg-surface-container-low/95 text-on-surface border-outline-variant/40'
           }`}
         >
@@ -690,7 +623,7 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
 
       {/* Stage Target Bottom Action Card */}
       {selectedTarget && (
-        <div className="absolute bottom-3 inset-x-3 z-20 max-w-xl mx-auto">
+        <div className="absolute bottom-3 inset-x-3 z-[400] max-w-xl mx-auto">
           <div className="rounded-3xl bg-surface-container-low/96 backdrop-blur-xl border border-outline-variant/45 shadow-2xl p-4 space-y-3">
             {/* Header row */}
             <div className="flex items-start justify-between gap-2.5">
@@ -718,7 +651,7 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
                         ? `التسليم للعميل #${selectedTarget.stop.trackingNumber}`
                         : `Deliver #${selectedTarget.stop.trackingNumber}`}
                   </p>
-                  <h3 className="text-sm font-extrabold text-on-surface truncate">
+                  <h3 className="text-sm font-extrabold text-on-surface break-words">
                     {selectedTarget.label}
                   </h3>
                   {selectedTarget.address && (

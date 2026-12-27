@@ -449,7 +449,14 @@ export function normalizeActiveRouteResponse(raw: unknown): ActiveRouteSummary {
     const shipmentObj =
       s.shipment && typeof s.shipment === 'object' ? (s.shipment as AnyRecord) : {};
 
-    const shipmentId = pickStr(s.shipment_id, shipmentObj.id, s.order_id, s.id, `stop-${i + 1}`);
+    const shipmentId = pickStr(
+      s.shipment_id,
+      shipmentObj.shipment_id,
+      shipmentObj.id,
+      s.order_id,
+      s.id,
+      `stop-${i + 1}`
+    );
     const id = pickStr(s.stop_id, s.id, shipmentId);
     const trackingNumber = pickStr(
       s.tracking_number,
