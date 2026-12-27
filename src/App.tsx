@@ -31,7 +31,6 @@ import {
   GeoPoint,
   Language,
   MerchantReturnBatch,
-  OtpOperationType,
   RescueTransferLogItem,
   ShipmentTask,
   ShiftsStateSummary,
@@ -58,7 +57,6 @@ import {
 } from './utils/dispatchAdapters';
 import {
   isEndpointUnavailableError,
-  normalizeRescueTransfers,
   normalizeShiftsResponse,
   normalizeWalletResponse,
 } from './utils/deliveryAdapters';
@@ -66,7 +64,10 @@ import { t } from './i18n/translations';
 import { AppHeader } from './components/AppHeader';
 import { BottomNav } from './components/BottomNav';
 import { DispatchOfferModal } from './components/DispatchOfferModal';
-import { EmergencyOtpModal } from './components/EmergencyOtpModal';
+import {
+  EmergencyOtpModal,
+  SosHandoffSubmitPayload,
+} from './components/EmergencyOtpModal';
 import { ToastBanner, ToastMessage } from './components/ToastBanner';
 import {
   OutcomeBottomSheet,
@@ -270,8 +271,6 @@ export default function App() {
 
   const [emergencyOpen, setEmergencyOpen] = useState(false);
   const [rescueLogs, setRescueLogs] = useState<RescueTransferLogItem[]>([]);
-  const [rescueUnavailable, setRescueUnavailable] = useState(false);
-  const [rescueLogsLoading, setRescueLogsLoading] = useState(false);
   const [sosSubmitting, setSosSubmitting] = useState(false);
   const [otpSubmitting, setOtpSubmitting] = useState(false);
 
@@ -382,7 +381,6 @@ export default function App() {
     setWalletState(EMPTY_WALLET_STATE);
     setEmergencyOpen(false);
     setRescueLogs([]);
-    setRescueUnavailable(false);
     dismissedOfferIdsRef.current.clear();
     alertedOfferIdsRef.current.clear();
     currentlyShownOfferIdRef.current = null;
@@ -878,30 +876,27 @@ export default function App() {
     [lang, notify]
   );
 
-  // Load Shifts & Templates (strictly for single_map)
+  // Load Shifts & Templates in one request (strictly for single_map)
   const loadShifts = useCallback(async (options?: { silent?: boolean }) => {
     const silent = Boolean(options?.silent);
     if (!silent) setShiftsLoading(true);
     try {
-      const [tplRes, shiftsRes] = await Promise.allSettled([
-        webstackApi.getShiftTemplates(),
-        webstackApi.getShifts({ courier_user_id: courierRef.current.id }),
-      ]);
-      const tplUnavailable =
-        tplRes.status === 'rejected' && isEndpointUnavailableError(tplRes.reason);
-      const shiftsUnavailable =
-        shiftsRes.status === 'rejected' && isEndpointUnavailableError(shiftsRes.reason);
-      if (tplUnavailable && shiftsUnavailable) {
-        setShiftsState((prev) => ({ ...prev, unavailable: true }));
-        return;
-      }
-      const normalized = normalizeShiftsResponse(
-        tplRes.status === 'fulfilled' ? tplRes.value : null,
-        shiftsRes.status === 'fulfilled' ? shiftsRes.value : null
-      );
+      const start = new Date();
+      const end = new Date();
+      end.setDate(start.getDate() + 6);
+      const from = start.toISOString().slice(0, 10);
+      const to = end.toISOString().slice(0, 10);
+      const raw = await webstackApi.getShifts({
+        from,
+        to,
+        courier_user_id: courierRef.current.id,
+      });
+      const normalized = normalizeShiftsResponse(raw);
       setShiftsState({ ...normalized, unavailable: false });
-    } catch {
-      setShiftsState((prev) => ({ ...prev, unavailable: true }));
+    } catch (err) {
+      if (isEndpointUnavailableError(err)) {
+        setShiftsState((prev) => ({ ...prev, unavailable: true }));
+      }
     } finally {
       if (!silent) setShiftsLoading(false);
     }
@@ -912,7 +907,10 @@ export default function App() {
     const silent = Boolean(options?.silent);
     if (!silent) setWalletLoading(true);
     try {
-      const raw = await webstackApi.getWallet({ courier_user_id: courierRef.current.id });
+      const raw = await webstackApi.getWallet({
+        limit: 30,
+        courier_user_id: courierRef.current.id,
+      });
       const normalized = normalizeWalletResponse(raw);
       setWalletState({ ...normalized, unavailable: false });
       if (normalized.currencySymbol) {
@@ -924,22 +922,6 @@ export default function App() {
       }
     } finally {
       if (!silent) setWalletLoading(false);
-    }
-  }, []);
-
-  // Load Rescue Transfers & OTP Logs (strictly for single_map)
-  const loadRescueLogs = useCallback(async () => {
-    setRescueLogsLoading(true);
-    try {
-      const raw = await webstackApi.getRescueTransfers();
-      setRescueLogs(normalizeRescueTransfers(raw));
-      setRescueUnavailable(false);
-    } catch (err) {
-      if (isEndpointUnavailableError(err)) {
-        setRescueUnavailable(true);
-      }
-    } finally {
-      setRescueLogsLoading(false);
     }
   }, []);
 
@@ -1256,7 +1238,31 @@ export default function App() {
               : courierLocation.lng,
         courier_user_id: courier.id,
       };
-      await webstackApi.updateShipmentStatus(payloadWithGps as unknown as Record<string, unknown>);
+      if (isSingleMapDelivery) {
+        const mappedOutcome =
+          payloadWithGps.status === 'delivered'
+            ? 'delivered'
+            : payloadWithGps.status === 'partial_return'
+              ? 'partial'
+              : 'rejected';
+        await webstackApi.recordDeliveryOutcome({
+          shipment_id: payloadWithGps.shipment_id,
+          tracking_number: payloadWithGps.tracking_number,
+          outcome: mappedOutcome,
+          reason: payloadWithGps.reason,
+          collected_amount: payloadWithGps.collected_amount,
+          delivered_lat: payloadWithGps.delivered_lat,
+          delivered_lng: payloadWithGps.delivered_lng,
+          lat: payloadWithGps.lat,
+          lng: payloadWithGps.lng,
+          notes: payloadWithGps.notes,
+          delivered_pieces: payloadWithGps.delivered_pieces,
+          returned_pieces: payloadWithGps.returned_pieces,
+          courier_user_id: payloadWithGps.courier_user_id,
+        });
+      } else {
+        await webstackApi.updateShipmentStatus(payloadWithGps as unknown as Record<string, unknown>);
+      }
 
       // Optimistically update local tasks & custody state
       setTasks((prev) =>
@@ -1891,11 +1897,11 @@ export default function App() {
       try {
         const freshPt = await captureFreshGps(courierLocation);
         setCourierLocation(freshPt);
-        await webstackApi.updateShipmentStatus({
+        await webstackApi.recordDeliveryOutcome({
           shipment_id: stop.shipmentId,
           tracking_number: stop.trackingNumber,
           courier_user_id: courier.id,
-          status: 'delivered',
+          outcome: 'delivered',
           collected_amount: stop.isPrepaid ? 0 : stop.codAmount,
           lat: freshPt.lat,
           lng: freshPt.lng,
@@ -1949,17 +1955,19 @@ export default function App() {
     [courier.id, courierLocation, deliveringStopId, lang, loadActiveRoute, loadTasks, loadWallet, notify]
   );
 
-  // Shifts Actions (start / break / resume / end) with immediate GPS push on start & end
+  // Shifts Actions (book / cancel / start / break / end_break / finish) with immediate GPS push on start & finish
   const handleBookShift = useCallback(
     async (template: ShiftTemplate, mode: 'day' | 'week', dateIso: string) => {
       const key = `${template.id}-${mode}-${dateIso}`;
       setShiftBookingKey(key);
       try {
-        await webstackApi.bookShift({
+        await webstackApi.postShift({
+          action: 'book',
           courier_user_id: courier.id,
           template_id: template.id,
           booking_mode: mode,
           shift_date: dateIso,
+          date: dateIso,
         });
         if (soundEnabledRef.current) playFeedbackChime();
         notify(
@@ -1991,34 +1999,47 @@ export default function App() {
   );
 
   const handleShiftAction = useCallback(
-    async (action: 'start' | 'break_start' | 'break_end' | 'end') => {
+    async (action: 'cancel' | 'start' | 'break' | 'end_break' | 'finish', shiftId?: string) => {
       if (shiftActing) return;
       setShiftActing(true);
       try {
-        const freshPt = await captureFreshGps(courierLocation);
-        setCourierLocation(freshPt);
-
-        // Immediately send last/start GPS to server so admin always sees exact location
-        if (action === 'start') {
-          await pushImmediateLocation(freshPt, { reason: 'shift_start', courierUserId: courier.id });
-        } else if (action === 'end') {
-          await pushImmediateLocation(freshPt, { reason: 'shift_end', courierUserId: courier.id });
+        const targetShiftId = shiftId || shiftsState.currentShift?.id;
+        let freshPt = courierLocation;
+        if (action === 'start' || action === 'finish') {
+          freshPt = await captureFreshGps(courierLocation);
+          setCourierLocation(freshPt);
+          await pushImmediateLocation(freshPt, {
+            reason: action === 'start' ? 'shift_start' : 'shift_end',
+            courierUserId: courier.id,
+          });
         }
 
-        await webstackApi.shiftAction({
-          courier_user_id: courier.id,
-          shift_id: shiftsState.currentShift?.id,
+        await webstackApi.postShift({
           action,
-          lat: freshPt.lat,
-          lng: freshPt.lng,
-          timestamp: new Date().toISOString(),
+          courier_user_id: courier.id,
+          shift_id: targetShiftId,
+          ...(action === 'start' || action === 'finish'
+            ? { lat: freshPt.lat, lng: freshPt.lng }
+            : {}),
         });
 
         // Optimistic update so UI responds instantaneously
         const now = Date.now();
         setShiftsState((prev) => {
+          if (action === 'cancel') {
+            return {
+              ...prev,
+              bookedShifts: prev.bookedShifts.map((b) =>
+                b.id === targetShiftId ? { ...b, status: 'ended' as const } : b
+              ),
+              currentShift:
+                prev.currentShift && prev.currentShift.id === targetShiftId
+                  ? { ...prev.currentShift, status: 'ended' as const }
+                  : prev.currentShift,
+            };
+          }
           const base = prev.currentShift || {
-            id: 'local-shift',
+            id: targetShiftId || 'local-shift',
             name: lang === 'ar' ? 'الشفت الحالي' : 'Current Shift',
             shiftDate: new Date().toISOString().slice(0, 10),
             startTime: '--:--',
@@ -2028,10 +2049,10 @@ export default function App() {
           if (action === 'start') {
             return { ...prev, currentShift: { ...base, status: 'active', startedAtMs: now, endedAtMs: null } };
           }
-          if (action === 'break_start') {
+          if (action === 'break') {
             return { ...prev, currentShift: { ...base, status: 'on_break', breakStartedAtMs: now } };
           }
-          if (action === 'break_end') {
+          if (action === 'end_break') {
             const addedBreak = base.breakStartedAtMs
               ? Math.floor((now - base.breakStartedAtMs) / 1000)
               : 0;
@@ -2053,11 +2074,13 @@ export default function App() {
           lang === 'ar'
             ? action === 'start'
               ? 'تم بدء الشفت وتفعيل التتبع'
-              : action === 'break_start'
+              : action === 'break'
                 ? 'تم بدء الاستراحة'
-                : action === 'break_end'
+                : action === 'end_break'
                   ? 'تمت العودة من الاستراحة'
-                  : 'تم إنهاء الشفت وحفظ آخر موقع GPS'
+                  : action === 'cancel'
+                    ? 'تم إلغاء حجز الشفت بنجاح'
+                    : 'تم إنهاء الشفت وحفظ آخر موقع GPS'
             : 'Shift updated successfully',
           'success'
         );
@@ -2081,20 +2104,32 @@ export default function App() {
     [courier.id, courierLocation, lang, loadShifts, notify, shiftActing, shiftsState.currentShift?.id]
   );
 
-  // Emergency SOS with fresh GPS
+  // Emergency SOS with fresh GPS -> POST /courier/sos_handoff.php (action: 'sos')
   const handleSendSos = useCallback(
-    async ({ reason, note }: { reason: SosReason; note: string }): Promise<boolean> => {
+    async ({
+      reason,
+      message,
+      shipmentId,
+      batchId,
+    }: {
+      reason: SosReason;
+      message: string;
+      shipmentId?: string;
+      batchId?: string;
+    }): Promise<boolean> => {
       setSosSubmitting(true);
       try {
         const freshPt = await captureFreshGps(courierLocation);
         setCourierLocation(freshPt);
-        await webstackApi.sendSos({
+        await webstackApi.sosHandoff({
+          action: 'sos',
           courier_user_id: courier.id,
           reason,
-          note: note || undefined,
+          message: message || undefined,
+          shipment_id: shipmentId,
+          batch_id: batchId,
           lat: freshPt.lat,
           lng: freshPt.lng,
-          timestamp: new Date().toISOString(),
         });
         if (soundEnabledRef.current) playDispatchOfferAlert();
         notify(
@@ -2122,29 +2157,59 @@ export default function App() {
     [courier.id, courierLocation, lang, notify]
   );
 
-  // OTP Verification for Rescue Transfer / Merchant Return
-  const handleSubmitOtp = useCallback(
-    async (payload: {
-      type: OtpOperationType;
-      trackingNumber: string;
-      otp: string;
-      notes: string;
-    }): Promise<boolean> => {
+  // Rescue Transfer / OTP Confirm / Merchant Return -> POST /courier/sos_handoff.php
+  const handleSubmitHandoff = useCallback(
+    async (payload: SosHandoffSubmitPayload): Promise<boolean> => {
       setOtpSubmitting(true);
       try {
         const freshPt = await captureFreshGps(courierLocation);
-        await webstackApi.verifyOtpOperation({
+        await webstackApi.sosHandoff({
+          action: payload.action,
           courier_user_id: courier.id,
-          operation_type: payload.type,
-          tracking_number: payload.trackingNumber,
-          otp_code: payload.otp,
-          notes: payload.notes || undefined,
+          shipment_id: payload.shipmentId,
+          batch_id: payload.batchId,
+          to_courier_id: payload.toCourierId,
+          otp_code: payload.otpCode,
+          reason: payload.reason,
           lat: freshPt.lat,
           lng: freshPt.lng,
         });
+        setRescueLogs((prev) => [
+          {
+            id: `handoff-${Date.now()}`,
+            type: payload.action === 'return_merchant' ? 'merchant_return' : 'rescue_transfer',
+            trackingNumber: payload.shipmentId || payload.batchId || '-',
+            status: payload.action === 'create_rescue' ? 'pending' : 'completed',
+            statusLabel:
+              payload.action === 'confirm_rescue'
+                ? lang === 'ar'
+                  ? 'تم تأكيد الإنقاذ بـ OTP'
+                  : 'Rescue OTP Confirmed'
+                : payload.action === 'create_rescue'
+                  ? lang === 'ar'
+                    ? `طلب تحويل إنقاذ للمندوب ${payload.toCourierId || ''}`.trim()
+                    : `Rescue requested to ${payload.toCourierId || ''}`.trim()
+                  : lang === 'ar'
+                    ? 'تم تسجيل مرتجع للتاجر'
+                    : 'Merchant return recorded',
+            counterpartName: payload.toCourierId || undefined,
+            notes: payload.reason || undefined,
+            createdAt: new Date().toLocaleTimeString(lang === 'ar' ? 'ar-EG' : 'en-US', {
+              hour: '2-digit',
+              minute: '2-digit',
+            }),
+          },
+          ...prev,
+        ]);
         if (soundEnabledRef.current) playFeedbackChime();
         notify(
-          lang === 'ar' ? 'تم تأكيد العملية بكود OTP بنجاح' : 'OTP verification completed',
+          lang === 'ar'
+            ? payload.action === 'confirm_rescue'
+              ? 'تم تأكيد استلام الإنقاذ بكود OTP بنجاح'
+              : payload.action === 'create_rescue'
+                ? 'تم إنشاء طلب تحويل الإنقاذ بنجاح'
+                : 'تم تسجيل المرتجع للتاجر بنجاح'
+            : 'Operation completed successfully',
           'success'
         );
         void loadActiveRoute({ silent: true });
@@ -2153,12 +2218,16 @@ export default function App() {
       } catch (err) {
         if (isEndpointUnavailableError(err)) {
           notify(
-            lang === 'ar' ? 'خدمة تأكيد OTP قيد التفعيل على الخادم حالياً' : 'OTP endpoint not yet active',
+            lang === 'ar' ? 'خدمة الإنقاذ والمرتجع قيد التفعيل على الخادم حالياً' : 'Handoff endpoint not yet active',
             'info'
           );
         } else {
           notify(
-            err instanceof Error ? err.message : lang === 'ar' ? 'كود OTP غير صحيح أو تعذر التأكيد' : 'OTP verification failed',
+            err instanceof Error
+              ? err.message
+              : lang === 'ar'
+                ? 'تعذر تنفيذ العملية، تأكد من البيانات وحاول مجدداً'
+                : 'Operation failed',
             'error'
           );
         }
@@ -2748,14 +2817,11 @@ export default function App() {
           open={emergencyOpen}
           lang={lang}
           rescueLogs={rescueLogs}
-          rescueUnavailable={rescueUnavailable}
-          logsLoading={rescueLogsLoading}
           sosSubmitting={sosSubmitting}
           otpSubmitting={otpSubmitting}
           onClose={() => setEmergencyOpen(false)}
           onSendSos={handleSendSos}
-          onSubmitOtp={handleSubmitOtp}
-          onRefreshLogs={() => void loadRescueLogs()}
+          onSubmitHandoff={handleSubmitHandoff}
         />
       )}
 

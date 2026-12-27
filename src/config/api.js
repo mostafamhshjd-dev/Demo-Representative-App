@@ -796,26 +796,15 @@ export const webstackApi = {
       method: 'GET',
     }),
 
-  // single_map Delivery Suite Endpoints (gracefully handled in UI if not yet deployed)
-  getShiftTemplates: () =>
-    apiRequest('/courier/shift_templates.php', {
-      method: 'GET',
-    }),
-
+  // single_map Live Delivery Endpoints (strictly used in single_map only)
   getShifts: (params) =>
     apiRequest('/courier/shifts.php', {
       method: 'GET',
       query: params,
     }),
 
-  bookShift: (payload) =>
+  postShift: (payload) =>
     apiRequest('/courier/shifts.php', {
-      method: 'POST',
-      body: payload,
-    }),
-
-  shiftAction: (payload) =>
-    apiRequest('/courier/shift_action.php', {
       method: 'POST',
       body: payload,
     }),
@@ -823,22 +812,17 @@ export const webstackApi = {
   getWallet: (params) =>
     apiRequest('/courier/wallet.php', {
       method: 'GET',
-      query: params,
+      query: { limit: 30, ...(params || {}) },
     }),
 
-  sendSos: (payload) =>
-    apiRequest('/courier/sos.php', {
+  sosHandoff: (payload) =>
+    apiRequest('/courier/sos_handoff.php', {
       method: 'POST',
       body: payload,
     }),
 
-  getRescueTransfers: () =>
-    apiRequest('/courier/rescue_transfers.php', {
-      method: 'GET',
-    }),
-
-  verifyOtpOperation: (payload) =>
-    apiRequest('/courier/otp_verify.php', {
+  recordDeliveryOutcome: (payload) =>
+    apiRequest('/courier/delivery_outcome.php', {
       method: 'POST',
       body: payload,
     }),

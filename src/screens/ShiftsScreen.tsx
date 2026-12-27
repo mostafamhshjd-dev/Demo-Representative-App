@@ -23,7 +23,7 @@ interface ShiftsScreenProps {
   bookingKey: string | null;
   onRefresh: () => void;
   onBookShift: (template: ShiftTemplate, mode: 'day' | 'week', dateIso: string) => void;
-  onShiftAction: (action: 'start' | 'break_start' | 'break_end' | 'end') => void;
+  onShiftAction: (action: 'cancel' | 'start' | 'break' | 'end_break' | 'finish', shiftId?: string) => void;
 }
 
 function getNext7Days(): Array<{ iso: string; labelAr: string; labelEn: string }> {
@@ -198,13 +198,13 @@ export const ShiftsScreen: React.FC<ShiftsScreenProps> = ({
           </div>
         </div>
 
-        {/* Action Buttons: Start | Break | Resume | End */}
+        {/* Action Buttons: Start | Break | End Break | Finish */}
         <div className="grid grid-cols-2 gap-2.5">
           {!isShiftActive && !isOnBreak ? (
             <button
               type="button"
               disabled={acting}
-              onClick={() => onShiftAction('start')}
+              onClick={() => onShiftAction('start', current?.id)}
               className="col-span-2 min-h-[52px] rounded-2xl bg-primary hover:bg-primary-fixed text-on-primary font-extrabold text-sm inline-flex items-center justify-center gap-2 shadow-lg shadow-primary/25 cursor-pointer disabled:opacity-60"
             >
               {acting ? <Loader2 className="w-5 h-5 animate-spin" /> : <Play className="w-5 h-5" />}
@@ -216,7 +216,7 @@ export const ShiftsScreen: React.FC<ShiftsScreenProps> = ({
                 <button
                   type="button"
                   disabled={acting}
-                  onClick={() => onShiftAction('break_start')}
+                  onClick={() => onShiftAction('break', current?.id)}
                   className="min-h-[48px] rounded-2xl bg-secondary/15 hover:bg-secondary/25 text-secondary border border-secondary/35 font-extrabold text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
                   {acting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Coffee className="w-4 h-4" />}
@@ -226,7 +226,7 @@ export const ShiftsScreen: React.FC<ShiftsScreenProps> = ({
                 <button
                   type="button"
                   disabled={acting}
-                  onClick={() => onShiftAction('break_end')}
+                  onClick={() => onShiftAction('end_break', current?.id)}
                   className="min-h-[48px] rounded-2xl bg-primary/15 hover:bg-primary/25 text-primary border border-primary/35 font-extrabold text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
                   {acting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
@@ -237,7 +237,7 @@ export const ShiftsScreen: React.FC<ShiftsScreenProps> = ({
               <button
                 type="button"
                 disabled={acting}
-                onClick={() => onShiftAction('end')}
+                onClick={() => onShiftAction('finish', current?.id)}
                 className="min-h-[48px] rounded-2xl bg-tertiary/14 hover:bg-tertiary/22 text-tertiary border border-tertiary/35 font-extrabold text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
               >
                 {acting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Square className="w-4 h-4" />}
@@ -294,9 +294,10 @@ export const ShiftsScreen: React.FC<ShiftsScreenProps> = ({
         ) : (
           <div className="space-y-2.5">
             {shifts.templates.map((tpl) => {
-              const isBookedForSelected = shifts.bookedShifts.some(
-                (b) => b.templateId === tpl.id && b.shiftDate === selectedDate
+              const bookedItem = shifts.bookedShifts.find(
+                (b) => b.templateId === tpl.id && b.shiftDate === selectedDate && b.status !== 'ended'
               );
+              const isBookedForSelected = Boolean(bookedItem);
               const dayBusy = bookingKey === `${tpl.id}-day-${selectedDate}`;
               const weekBusy = bookingKey === `${tpl.id}-week-${selectedDate}`;
 
@@ -321,27 +322,39 @@ export const ShiftsScreen: React.FC<ShiftsScreenProps> = ({
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      disabled={isBookedForSelected || Boolean(bookingKey)}
-                      onClick={() => onBookShift(tpl, 'day', selectedDate)}
-                      className="min-h-[42px] px-3 rounded-xl bg-primary/15 hover:bg-primary/25 text-primary border border-primary/35 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55"
-                    >
-                      {dayBusy ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : isBookedForSelected ? (
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                      ) : null}
-                      <span>
-                        {isBookedForSelected
-                          ? lang === 'ar'
-                            ? 'محجوز لهذا اليوم'
-                            : 'Booked'
-                          : lang === 'ar'
-                            ? 'احجز هذا اليوم'
-                            : 'Book Day'}
-                      </span>
-                    </button>
+                    {bookedItem && bookedItem.status === 'not_started' ? (
+                      <button
+                        type="button"
+                        disabled={acting || Boolean(bookingKey)}
+                        onClick={() => onShiftAction('cancel', bookedItem.id)}
+                        className="min-h-[42px] px-3 rounded-xl bg-rose-500/12 hover:bg-rose-500/20 text-rose-500 border border-rose-500/35 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55"
+                      >
+                        {acting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                        <span>{lang === 'ar' ? 'إلغاء الحجز' : 'Cancel Booking'}</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isBookedForSelected || Boolean(bookingKey)}
+                        onClick={() => onBookShift(tpl, 'day', selectedDate)}
+                        className="min-h-[42px] px-3 rounded-xl bg-primary/15 hover:bg-primary/25 text-primary border border-primary/35 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-55"
+                      >
+                        {dayBusy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : isBookedForSelected ? (
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                        ) : null}
+                        <span>
+                          {isBookedForSelected
+                            ? lang === 'ar'
+                              ? 'محجوز لهذا اليوم'
+                              : 'Booked'
+                            : lang === 'ar'
+                              ? 'احجز هذا اليوم'
+                              : 'Book Day'}
+                        </span>
+                      </button>
+                    )}
 
                     <button
                       type="button"

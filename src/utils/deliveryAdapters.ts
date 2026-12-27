@@ -152,28 +152,39 @@ function normalizeShiftRunStatus(raw: unknown): ShiftRunStatus {
   if (s === 'on_break' || s === 'break' || s === 'paused') {
     return 'on_break';
   }
-  if (s === 'ended' || s === 'completed' || s === 'finished' || s === 'closed') {
+  if (
+    s === 'ended' ||
+    s === 'finished' ||
+    s === 'completed' ||
+    s === 'closed' ||
+    s === 'cancelled' ||
+    s === 'canceled'
+  ) {
     return 'ended';
   }
   return 'not_started';
 }
 
-export function normalizeShiftsResponse(rawTemplates: unknown, rawShifts: unknown): ShiftsStateSummary {
-  const templates = normalizeShiftTemplates(rawTemplates);
+export function normalizeShiftsResponse(rawShifts: unknown, rawTemplates?: unknown): ShiftsStateSummary {
   const root = (rawShifts && typeof rawShifts === 'object' ? rawShifts : {}) as AnyRecord;
   const data = (root.data && typeof root.data === 'object' ? root.data : root) as AnyRecord;
+  const templates = normalizeShiftTemplates(rawTemplates ?? rawShifts);
 
   const list: unknown[] = Array.isArray(data)
     ? data
     : Array.isArray(data.shifts)
       ? data.shifts
-      : Array.isArray(data.booked_shifts)
-        ? data.booked_shifts
-        : Array.isArray(data.items)
-          ? data.items
-          : Array.isArray(root.shifts)
-            ? root.shifts
-            : [];
+      : Array.isArray(data.my_shifts)
+        ? data.my_shifts
+        : Array.isArray(data.courier_shifts)
+          ? data.courier_shifts
+          : Array.isArray(data.booked_shifts)
+            ? data.booked_shifts
+            : Array.isArray(data.items)
+              ? data.items
+              : Array.isArray(root.shifts)
+                ? root.shifts
+                : [];
 
   const bookedShifts: BookedShift[] = list
     .filter((entry): entry is AnyRecord => Boolean(entry && typeof entry === 'object'))
