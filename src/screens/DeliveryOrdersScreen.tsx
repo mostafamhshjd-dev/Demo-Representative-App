@@ -145,23 +145,23 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
   };
 
   return (
-    <div className="max-w-2xl mx-auto px-4 pt-4 pb-28 space-y-4">
+    <div className="max-w-2xl mx-auto px-3 sm:px-4 pt-3.5 sm:pt-4 pb-28 space-y-3.5 sm:space-y-4">
       {/* Header Summary Card */}
-      <section className="rounded-2xl bg-surface-container-low border border-outline-variant/35 p-4 space-y-3 shadow-sm">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-primary/15 text-primary flex items-center justify-center shrink-0">
+      <section className="rounded-2xl bg-surface-container-low border border-outline-variant/35 p-3.5 sm:p-4 space-y-3 shadow-sm">
+        <div className="flex items-start justify-between gap-2.5 flex-wrap">
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-primary/15 text-primary flex items-center justify-center shrink-0 mt-0.5">
               <Route className="w-5 h-5" />
             </div>
-            <div className="min-w-0">
-              <h2 className="text-base font-extrabold text-on-surface truncate">
+            <div className="min-w-0 flex-1">
+              <h2 className="text-[15px] sm:text-base font-extrabold text-on-surface leading-snug">
                 {lang === 'ar' ? 'الطلبات وخط السير' : 'Orders & Active Route'}
               </h2>
-              <p className="text-[11px] font-medium flex items-center gap-1.5 mt-0.5 text-on-surface-variant">
+              <p className="text-[11px] font-medium flex items-center gap-1.5 mt-0.5 text-on-surface-variant leading-snug">
                 {isOnline ? (
                   <>
                     <span className="w-2 h-2 rounded-full bg-primary animate-pulse shrink-0" />
-                    <span className="truncate">
+                    <span>
                       {lang === 'ar'
                         ? 'جاري استقبال عروض الطلبات الفورية'
                         : 'Listening for instant delivery offers'}
@@ -170,7 +170,7 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
                 ) : (
                   <>
                     <WifiOff className="w-3 h-3 text-tertiary shrink-0" />
-                    <span className="truncate text-tertiary">
+                    <span className="text-tertiary">
                       {lang === 'ar' ? 'متوقف مؤقتاً بدون إنترنت' : 'Paused while offline'}
                     </span>
                   </>
@@ -183,12 +183,12 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
             type="button"
             disabled={loading || refreshCooldown}
             onClick={onRefresh}
-            className="min-h-[40px] px-3 rounded-xl bg-surface-container-high hover:bg-surface-bright text-on-surface border border-outline-variant/35 text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer shrink-0"
+            className="min-h-[38px] px-2.5 sm:px-3 rounded-xl bg-surface-container-high hover:bg-surface-bright text-on-surface border border-outline-variant/35 text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer shrink-0 self-start"
           >
             {loading ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
             ) : (
-              <RefreshCw className="w-3.5 h-3.5" />
+              <RefreshCw className="w-3.5 h-3.5 shrink-0" />
             )}
             <span>{lang === 'ar' ? 'تحديث' : 'Refresh'}</span>
           </button>
@@ -217,28 +217,28 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
         )}
 
         {/* Quick Metrics */}
-        <div className="grid grid-cols-3 gap-2">
-          <div className="rounded-xl bg-surface-container border border-outline-variant/25 p-2.5 text-center">
-            <p className="text-[10px] font-semibold text-on-surface-variant">
+        <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
+          <div className="rounded-xl bg-surface-container border border-outline-variant/25 p-2 sm:p-2.5 text-center">
+            <p className="text-[10px] font-semibold text-on-surface-variant leading-tight">
               {lang === 'ar' ? 'محطات اليوم' : 'Today Stops'}
             </p>
             <p className="font-telemetry text-lg font-extrabold text-on-surface tabular-nums mt-0.5">
               {todayStops.length}
             </p>
           </div>
-          <div className="rounded-xl bg-surface-container border border-outline-variant/25 p-2.5 text-center">
-            <p className="text-[10px] font-semibold text-on-surface-variant">
+          <div className="rounded-xl bg-surface-container border border-outline-variant/25 p-2 sm:p-2.5 text-center">
+            <p className="text-[10px] font-semibold text-on-surface-variant leading-tight">
               {lang === 'ar' ? 'المتبقية' : 'Remaining'}
             </p>
             <p className="font-telemetry text-lg font-extrabold text-secondary tabular-nums mt-0.5">
               {activeRemainingCount}
             </p>
           </div>
-          <div className="rounded-xl bg-primary/10 border border-primary/25 p-2.5 text-center">
-            <p className="text-[10px] font-semibold text-on-surface-variant">
+          <div className="rounded-xl bg-primary/10 border border-primary/25 p-2 sm:p-2.5 text-center">
+            <p className="text-[10px] font-semibold text-on-surface-variant leading-tight">
               {lang === 'ar' ? 'تحصيل COD' : 'COD Total'}
             </p>
-            <p className="font-telemetry text-base font-extrabold text-primary tabular-nums mt-0.5 truncate">
+            <p className="font-telemetry text-sm sm:text-base font-extrabold text-primary tabular-nums mt-1 leading-tight break-words">
               {formatMoney(activeCodTotal)} {displayCurrency}
             </p>
           </div>
@@ -299,11 +299,11 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
                 : `Hello, I am your delivery courier for order #${stop.trackingNumber}. I tried calling you — please reply to confirm delivery.`;
 
             return (
-              <div key={stop.id} className="relative flex gap-3">
+              <div key={stop.id} className="relative flex gap-2 sm:gap-3">
                 {/* Timeline Column */}
                 <div className="flex flex-col items-center shrink-0 pt-2">
                   <div
-                    className={`w-8 h-8 rounded-full flex items-center justify-center font-telemetry text-sm font-extrabold tabular-nums ${
+                    className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center font-telemetry text-xs sm:text-sm font-extrabold tabular-nums ${
                       stop.isCompleted
                         ? 'bg-primary text-on-primary'
                         : isCurrent
@@ -326,7 +326,7 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
 
                 {/* Card */}
                 <article
-                  className={`flex-1 min-w-0 rounded-2xl border p-4 space-y-3 ${
+                  className={`flex-1 min-w-0 rounded-2xl border p-3 sm:p-4 space-y-3 ${
                     stop.isCompleted
                       ? 'bg-surface-container-low/65 border-outline-variant/25 opacity-80'
                       : isCurrent
@@ -337,9 +337,9 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
                   }`}
                 >
                   {stop.isCompleted ? (
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
                       <div className="min-w-0">
-                        <h3 className="text-sm font-extrabold text-on-surface truncate">
+                        <h3 className="text-sm font-extrabold text-on-surface">
                           {stop.customerName}
                         </h3>
                         <p className="font-telemetry text-[11px] font-semibold text-on-surface-variant" dir="ltr">
@@ -486,17 +486,17 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
 
                       {/* Actions */}
                       <div className="space-y-2">
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid grid-cols-2 gap-1.5 sm:gap-2">
                           {stop.merchantPhone ? (
                             <a
                               href={`tel:${stop.merchantPhone}`}
-                              className="min-h-[44px] px-3 rounded-xl bg-primary/14 hover:bg-primary/22 text-primary border border-primary/30 text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
+                              className="min-h-[52px] sm:min-h-[44px] px-2 py-2 rounded-xl bg-primary/14 hover:bg-primary/22 text-primary border border-primary/30 text-[11px] sm:text-xs font-extrabold inline-flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 text-center leading-tight"
                             >
                               <Phone className="w-4 h-4 shrink-0" />
-                              <span className="truncate">{lang === 'ar' ? 'اتصال بالتاجر' : 'Call Merchant'}</span>
+                              <span>{lang === 'ar' ? 'اتصال بالتاجر' : 'Call Merchant'}</span>
                             </a>
                           ) : (
-                            <div className="min-h-[44px] px-3 rounded-xl bg-surface-container text-on-surface-variant/60 text-xs font-bold inline-flex items-center justify-center">
+                            <div className="min-h-[52px] sm:min-h-[44px] px-2 py-2 rounded-xl bg-surface-container text-on-surface-variant/60 text-[11px] sm:text-xs font-bold inline-flex items-center justify-center text-center leading-tight">
                               {lang === 'ar' ? 'بدون رقم للتاجر' : 'No Phone'}
                             </div>
                           )}
@@ -510,13 +510,13 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
                               )}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="min-h-[44px] px-3 rounded-xl bg-surface-container-high hover:bg-surface-bright text-on-surface border border-outline-variant/40 text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                              className="min-h-[52px] sm:min-h-[44px] px-2 py-2 rounded-xl bg-surface-container-high hover:bg-surface-bright text-on-surface border border-outline-variant/40 text-[11px] sm:text-xs font-bold inline-flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 text-center leading-tight"
                             >
                               <ExternalLink className="w-4 h-4 text-primary shrink-0" />
-                              <span className="truncate">{lang === 'ar' ? 'خرائط جوجل' : 'Google Maps'}</span>
+                              <span>{lang === 'ar' ? 'خرائط جوجل' : 'Google Maps'}</span>
                             </a>
                           ) : (
-                            <div className="min-h-[44px] px-3 rounded-xl bg-surface-container text-on-surface-variant/60 text-xs font-bold inline-flex items-center justify-center">
+                            <div className="min-h-[52px] sm:min-h-[44px] px-2 py-2 rounded-xl bg-surface-container text-on-surface-variant/60 text-[11px] sm:text-xs font-bold inline-flex items-center justify-center text-center leading-tight">
                               {lang === 'ar' ? 'بدون GPS' : 'No GPS'}
                             </div>
                           )}
@@ -558,8 +558,8 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
                   ) : (
                     /* PHASE 2: Delivering to Customer -> Call + WhatsApp + External Nav + 3 Direct Outcome Buttons */
                     <>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-primary/15 text-primary border border-primary/35 text-[11px] font-extrabold">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-primary/15 text-primary border border-primary/35 text-[11px] font-extrabold leading-tight">
                           <Package className="w-3.5 h-3.5 shrink-0" />
                           <span>{lang === 'ar' ? 'في طريق التسليم للعميل' : 'Delivering to Customer'}</span>
                         </span>
@@ -570,10 +570,10 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
 
                       {/* Customer Card */}
                       <div className="rounded-xl bg-surface-container border border-primary/25 p-3 space-y-2.5">
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
                           <div className="flex items-center gap-2 min-w-0">
                             <User className="w-4 h-4 text-primary shrink-0" />
-                            <h3 className="text-sm font-extrabold text-on-surface truncate">
+                            <h3 className="text-sm font-extrabold text-on-surface break-words">
                               {stop.customerName}
                             </h3>
                           </div>
@@ -617,27 +617,27 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
                         )}
                       </div>
 
-                      {/* Quick Contact & External Nav Row */}
-                      <div className="grid grid-cols-3 gap-2">
+                      {/* Quick Contact & External Nav Row (stacked icon+label on narrow 334px screens to avoid clipping) */}
+                      <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
                         <a
                           href={stop.customerPhone ? `tel:${stop.customerPhone}` : '#'}
                           onClick={(e) => {
                             if (!stop.customerPhone) e.preventDefault();
                           }}
-                          className="min-h-[44px] px-2 rounded-xl bg-primary/14 hover:bg-primary/22 text-primary border border-primary/30 text-xs font-extrabold inline-flex items-center justify-center gap-1"
+                          className="min-h-[52px] sm:min-h-[44px] px-1.5 sm:px-2 py-2 rounded-xl bg-primary/14 hover:bg-primary/22 text-primary border border-primary/30 text-[11px] sm:text-xs font-extrabold inline-flex flex-col sm:flex-row items-center justify-center gap-1 whitespace-nowrap"
                         >
                           <Phone className="w-4 h-4 shrink-0" />
-                          <span className="truncate">{lang === 'ar' ? 'اتصال' : 'Call'}</span>
+                          <span>{lang === 'ar' ? 'اتصال' : 'Call'}</span>
                         </a>
 
                         <a
                           href={formatWhatsAppUrl(stop.customerPhone, waText)}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="min-h-[44px] px-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-500 border border-emerald-500/35 text-xs font-extrabold inline-flex items-center justify-center gap-1"
+                          className="min-h-[52px] sm:min-h-[44px] px-1.5 sm:px-2 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-500 border border-emerald-500/35 text-[11px] sm:text-xs font-extrabold inline-flex flex-col sm:flex-row items-center justify-center gap-1 whitespace-nowrap"
                         >
                           <MessageCircle className="w-4 h-4 shrink-0" />
-                          <span className="truncate">{lang === 'ar' ? 'واتساب' : 'WhatsApp'}</span>
+                          <span>{lang === 'ar' ? 'واتساب' : 'WhatsApp'}</span>
                         </a>
 
                         {hasCustomerCoords ? (
@@ -645,13 +645,13 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
                             href={buildGoogleMapsUrl(stop.lat, stop.lng, stop.address)}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="min-h-[44px] px-2 rounded-xl bg-surface-container-high hover:bg-surface-bright text-on-surface border border-outline-variant/40 text-xs font-extrabold inline-flex items-center justify-center gap-1"
+                            className="min-h-[52px] sm:min-h-[44px] px-1.5 sm:px-2 py-2 rounded-xl bg-surface-container-high hover:bg-surface-bright text-on-surface border border-outline-variant/40 text-[11px] sm:text-xs font-extrabold inline-flex flex-col sm:flex-row items-center justify-center gap-1 whitespace-nowrap"
                           >
                             <ExternalLink className="w-4 h-4 text-secondary shrink-0" />
-                            <span className="truncate">{lang === 'ar' ? 'خرائط' : 'Maps'}</span>
+                            <span>{lang === 'ar' ? 'خرائط' : 'Maps'}</span>
                           </a>
                         ) : (
-                          <div className="min-h-[44px] px-2 rounded-xl bg-surface-container text-on-surface-variant/60 text-xs font-bold inline-flex items-center justify-center">
+                          <div className="min-h-[52px] sm:min-h-[44px] px-1.5 sm:px-2 py-2 rounded-xl bg-surface-container text-on-surface-variant/60 text-[10px] sm:text-xs font-bold inline-flex items-center justify-center text-center leading-tight">
                             {lang === 'ar' ? 'بدون GPS' : 'No GPS'}
                           </div>
                         )}
@@ -661,7 +661,7 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
                         <button
                           type="button"
                           onClick={() => onOpenOnMap(stop)}
-                          className="w-full min-h-[44px] px-3 rounded-xl bg-primary/14 hover:bg-primary/22 text-primary border border-primary/35 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          className="w-full min-h-[46px] px-3 rounded-xl bg-primary/14 hover:bg-primary/22 text-primary border border-primary/35 text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                         >
                           <Compass className="w-4 h-4 shrink-0" />
                           <span>
@@ -685,7 +685,7 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
                           type="button"
                           disabled={Boolean(deliveringStopId)}
                           onClick={() => onQuickFullDelivery(stop)}
-                          className="w-full min-h-[52px] px-4 rounded-2xl bg-primary hover:bg-primary-fixed text-on-primary text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-lg shadow-primary/25 transition-all active:scale-[0.98] disabled:opacity-60 cursor-pointer"
+                          className="w-full min-h-[52px] px-3 rounded-2xl bg-primary hover:bg-primary-fixed text-on-primary text-[13px] sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-lg shadow-primary/25 transition-all active:scale-[0.98] disabled:opacity-60 cursor-pointer leading-tight"
                         >
                           {isQuickDelivering ? (
                             <>
@@ -702,12 +702,12 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
                           )}
                         </button>
 
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid grid-cols-2 gap-1.5 sm:gap-2">
                           <button
                             type="button"
                             disabled={Boolean(deliveringStopId)}
                             onClick={() => onOpenOutcomeSheet(stop.shipmentTask, 'partial_return')}
-                            className="min-h-[46px] px-2.5 rounded-xl bg-secondary/14 hover:bg-secondary/22 text-secondary border border-secondary/35 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            className="min-h-[52px] sm:min-h-[46px] px-2 py-2 rounded-xl bg-secondary/14 hover:bg-secondary/22 text-secondary border border-secondary/35 text-[11px] sm:text-xs font-extrabold inline-flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 text-center leading-tight cursor-pointer disabled:opacity-50"
                           >
                             <ArrowLeftRight className="w-4 h-4 shrink-0" />
                             <span>{lang === 'ar' ? 'تسليم جزئي' : 'Partial Delivery'}</span>
@@ -717,7 +717,7 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
                             type="button"
                             disabled={Boolean(deliveringStopId)}
                             onClick={() => onOpenOutcomeSheet(stop.shipmentTask, 'full_return')}
-                            className="min-h-[46px] px-2.5 rounded-xl bg-tertiary/12 hover:bg-tertiary/20 text-tertiary border border-tertiary/35 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            className="min-h-[52px] sm:min-h-[46px] px-2 py-2 rounded-xl bg-tertiary/12 hover:bg-tertiary/20 text-tertiary border border-tertiary/35 text-[11px] sm:text-xs font-extrabold inline-flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 text-center leading-tight cursor-pointer disabled:opacity-50"
                           >
                             <XCircle className="w-4 h-4 shrink-0" />
                             <span>
