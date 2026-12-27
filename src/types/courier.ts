@@ -387,6 +387,11 @@ export interface BookedShift {
   shiftDate: string; // YYYY-MM-DD
   startTime: string;
   endTime: string;
+  zoneName?: string;
+  plannedHours?: number;
+  workedHours?: number;
+  rawStatus?: string;
+  isCancelled?: boolean;
   status: ShiftRunStatus;
   startedAtMs?: number | null;
   endedAtMs?: number | null;
@@ -410,6 +415,10 @@ export type WalletTxType =
   | 'merchant_out_of_pocket'
   | 'settlement'
   | 'salary'
+  | 'bonus'
+  | 'advance'
+  | 'deduction'
+  | 'shortage'
   | 'admin_adjustment'
   | 'other';
 
@@ -427,11 +436,18 @@ export interface WalletTransaction {
 export interface WalletSummary {
   netBalance: number; // >0 => لك (credit), <0 => عليك (debit), ===0 => متصفي
   currencySymbol?: string;
+  contractName?: string;
   settlementCycle: SettlementCycle;
+  settlementCycleLabel?: string;
   financialRoutingMode: FinancialRoutingMode;
+  totalCredit?: number;
+  totalDebit?: number;
   totalCodCollected: number;
   totalCommissionEarned: number;
+  totalSalaryBonus?: number;
   totalOutOfPocket: number;
+  totalAdvancesDeductions?: number;
+  totalShortage?: number;
   transactions: WalletTransaction[];
   unavailable?: boolean;
 }

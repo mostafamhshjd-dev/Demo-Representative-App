@@ -76,7 +76,10 @@ import {
 import { LoginScreen } from './screens/LoginScreen';
 import { TasksScreen } from './screens/TasksScreen';
 import { DeliveryOrdersScreen } from './screens/DeliveryOrdersScreen';
-import { ShiftsScreen } from './screens/ShiftsScreen';
+import {
+  CustomShiftBookingPayload,
+  ShiftsScreen,
+} from './screens/ShiftsScreen';
 import { WalletScreen } from './screens/WalletScreen';
 import { ShipmentDetailsScreen } from './screens/ShipmentDetailsScreen';
 import {
@@ -109,9 +112,14 @@ const EMPTY_WALLET_STATE: WalletSummary = {
   netBalance: 0,
   settlementCycle: 'daily',
   financialRoutingMode: 'normal',
+  totalCredit: 0,
+  totalDebit: 0,
   totalCodCollected: 0,
   totalCommissionEarned: 0,
+  totalSalaryBonus: 0,
   totalOutOfPocket: 0,
+  totalAdvancesDeductions: 0,
+  totalShortage: 0,
   transactions: [],
 };
 
@@ -1998,6 +2006,73 @@ export default function App() {
     [courier.id, lang, loadShifts, notify]
   );
 
+  // Custom flexible shift booking (one or multiple days with start_time & end_time)
+  const handleBookCustomShift = useCallback(
+    async ({ dates, startTime, endTime }: CustomShiftBookingPayload): Promise<boolean> => {
+      if (dates.length === 0) return false;
+      const key = `custom-${dates[0]}-${startTime}-${endTime}`;
+      setShiftBookingKey(key);
+      try {
+        let bookedCount = 0;
+        let lastError: unknown = null;
+        for (const dateIso of dates) {
+          try {
+            await webstackApi.postShift({
+              action: 'book',
+              courier_user_id: courier.id,
+              shift_date: dateIso,
+              date: dateIso,
+              start_time: startTime,
+              end_time: endTime,
+              booking_mode: 'custom',
+            });
+            bookedCount += 1;
+          } catch (err) {
+            lastError = err;
+          }
+        }
+        if (bookedCount === 0 && lastError) {
+          throw lastError;
+        }
+        if (soundEnabledRef.current) playFeedbackChime();
+        notify(
+          lang === 'ar'
+            ? bookedCount === dates.length
+              ? bookedCount === 1
+                ? 'تم حجز الشفت المخصص بنجاح'
+                : `تم حجز ${bookedCount} شفتات مخصصة بنجاح`
+              : `تم حجز ${bookedCount} من أصل ${dates.length} أيام`
+            : `Booked ${bookedCount} of ${dates.length} shift(s)`,
+          bookedCount === dates.length ? 'success' : 'info'
+        );
+        await loadShifts({ silent: true });
+        return true;
+      } catch (err) {
+        if (isEndpointUnavailableError(err)) {
+          notify(
+            lang === 'ar'
+              ? 'خدمة حجز الشفتات قيد التفعيل على الخادم حالياً'
+              : 'Shift booking not yet active',
+            'info'
+          );
+        } else {
+          notify(
+            err instanceof Error
+              ? err.message
+              : lang === 'ar'
+                ? 'تعذر حجز الشفت المخصص'
+                : 'Could not book custom shift',
+            'error'
+          );
+        }
+        return false;
+      } finally {
+        setShiftBookingKey(null);
+      }
+    },
+    [courier.id, lang, loadShifts, notify]
+  );
+
   const handleShiftAction = useCallback(
     async (action: 'cancel' | 'start' | 'break' | 'end_break' | 'finish', shiftId?: string) => {
       if (shiftActing) return;
@@ -2030,11 +2105,18 @@ export default function App() {
             return {
               ...prev,
               bookedShifts: prev.bookedShifts.map((b) =>
-                b.id === targetShiftId ? { ...b, status: 'ended' as const } : b
+                b.id === targetShiftId
+                  ? { ...b, status: 'ended' as const, isCancelled: true, rawStatus: 'cancelled' }
+                  : b
               ),
               currentShift:
                 prev.currentShift && prev.currentShift.id === targetShiftId
-                  ? { ...prev.currentShift, status: 'ended' as const }
+                  ? {
+                      ...prev.currentShift,
+                      status: 'ended' as const,
+                      isCancelled: true,
+                      rawStatus: 'cancelled',
+                    }
                   : prev.currentShift,
             };
           }
@@ -2688,6 +2770,7 @@ export default function App() {
             bookingKey={shiftBookingKey}
             onRefresh={() => void loadShifts()}
             onBookShift={handleBookShift}
+            onBookCustomShift={handleBookCustomShift}
             onShiftAction={handleShiftAction}
           />
         ) : isSingleMapDelivery && activeTab === 'wallet' ? (

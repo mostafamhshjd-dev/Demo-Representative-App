@@ -5,6 +5,7 @@ import {
   ArrowUpRight,
   Banknote,
   CalendarClock,
+  FileText,
   Loader2,
   RefreshCw,
   ShieldCheck,
@@ -27,7 +28,8 @@ interface WalletScreenProps {
   onRefresh: () => void;
 }
 
-function getCycleLabel(cycle: SettlementCycle, lang: Language): string {
+function getCycleLabel(cycle: SettlementCycle, lang: Language, override?: string): string {
+  if (override) return override;
   if (cycle === 'weekly') return lang === 'ar' ? 'أسبوعي' : 'Weekly';
   if (cycle === 'monthly') return lang === 'ar' ? 'شهري' : 'Monthly';
   return lang === 'ar' ? 'يومي' : 'Daily';
@@ -73,7 +75,7 @@ function getRoutingBadgeMeta(mode: FinancialRoutingMode, lang: Language) {
 function getTxTypeLabel(type: WalletTxType, lang: Language): string {
   switch (type) {
     case 'cod_collection':
-      return lang === 'ar' ? 'تحصيل COD' : 'COD Collection';
+      return lang === 'ar' ? 'تحصيل COD / عُهدة' : 'COD Collection';
     case 'delivery_commission':
       return lang === 'ar' ? 'عمولة توصيل' : 'Delivery Commission';
     case 'merchant_out_of_pocket':
@@ -82,6 +84,14 @@ function getTxTypeLabel(type: WalletTxType, lang: Language): string {
       return lang === 'ar' ? 'تصفية مالية' : 'Settlement';
     case 'salary':
       return lang === 'ar' ? 'راتب' : 'Salary';
+    case 'bonus':
+      return lang === 'ar' ? 'مكافأة' : 'Bonus';
+    case 'advance':
+      return lang === 'ar' ? 'سُلفة' : 'Advance';
+    case 'deduction':
+      return lang === 'ar' ? 'خصم' : 'Deduction';
+    case 'shortage':
+      return lang === 'ar' ? 'عجز' : 'Shortage';
     case 'admin_adjustment':
       return lang === 'ar' ? 'تعديل إداري' : 'Admin Adjustment';
     default:
@@ -115,6 +125,24 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
   const absNet = Math.abs(net);
   const routingMeta = getRoutingBadgeMeta(wallet.financialRoutingMode, lang);
 
+  // Credits («لك»)
+  const commission = wallet.totalCommissionEarned || 0;
+  const salaryBonus = wallet.totalSalaryBonus || 0;
+  const outOfPocket = wallet.totalOutOfPocket || 0;
+  const totalCredit =
+    typeof wallet.totalCredit === 'number'
+      ? wallet.totalCredit
+      : commission + salaryBonus + outOfPocket;
+
+  // Debits («عليك»)
+  const codPending = wallet.totalCodCollected || 0;
+  const advancesDeductions = wallet.totalAdvancesDeductions || 0;
+  const shortage = wallet.totalShortage || 0;
+  const totalDebit =
+    typeof wallet.totalDebit === 'number'
+      ? wallet.totalDebit
+      : codPending + advancesDeductions + shortage;
+
   return (
     <div className="max-w-2xl mx-auto px-4 pt-4 pb-28 space-y-4">
       {/* Header */}
@@ -125,10 +153,12 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
           </div>
           <div className="min-w-0">
             <h2 className="text-base font-extrabold text-on-surface truncate">
-              {lang === 'ar' ? 'المحفظة (لك / عليك)' : 'Courier Wallet'}
+              {lang === 'ar' ? 'المحفظة والكشف الموحّد' : 'Unified Courier Wallet'}
             </h2>
             <p className="text-[11px] text-on-surface-variant truncate">
-              {lang === 'ar' ? 'الرصيد الصافي وسجل الحركات المالية' : 'Net balance & financial ledger'}
+              {lang === 'ar'
+                ? 'تفاصيل لك وعليك والصافي النهائي'
+                : 'Credits, debits, and final net statement'}
             </p>
           </div>
         </div>
@@ -139,7 +169,11 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
           onClick={onRefresh}
           className="min-h-[40px] px-3 rounded-xl bg-surface-container-high hover:bg-surface-bright text-on-surface border border-outline-variant/35 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
         >
-          {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+          {loading ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          ) : (
+            <RefreshCw className="w-3.5 h-3.5" />
+          )}
           <span>{lang === 'ar' ? 'تحديث' : 'Refresh'}</span>
         </button>
       </div>
@@ -156,7 +190,7 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
         </div>
       )}
 
-      {/* Hero Net Balance Card */}
+      {/* Hero Final Net Balance Card */}
       <section
         className={`rounded-3xl border p-5 space-y-4 shadow-md ${
           isCredit
@@ -169,7 +203,7 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
         <div className="flex items-start justify-between gap-2">
           <div>
             <p className="text-xs font-bold text-on-surface-variant">
-              {lang === 'ar' ? 'صافي الرصيد الحالي' : 'Current Net Balance'}
+              {lang === 'ar' ? 'الصافي النهائي' : 'Final Net Balance'}
             </p>
             <div className="flex items-baseline gap-2 mt-1">
               <span
@@ -206,13 +240,21 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
           </span>
         </div>
 
-        {/* Settlement Cycle + Smart Financial Routing Status */}
+        {/* Contract Name, Settlement Cycle & Smart Financial Routing Badge */}
         <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-outline-variant/25">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-surface-container-low border border-outline-variant/35 text-xs font-bold text-on-surface">
+            <FileText className="w-3.5 h-3.5 text-primary shrink-0" />
+            <span>
+              {lang === 'ar' ? 'العقد:' : 'Contract:'}{' '}
+              {wallet.contractName || (lang === 'ar' ? 'عقد افتراضي' : 'Default Contract')}
+            </span>
+          </span>
+
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-surface-container-low border border-outline-variant/35 text-xs font-bold text-on-surface">
             <CalendarClock className="w-3.5 h-3.5 text-primary shrink-0" />
             <span>
               {lang === 'ar' ? 'دورة التصفية:' : 'Cycle:'}{' '}
-              {getCycleLabel(wallet.settlementCycle, lang)}
+              {getCycleLabel(wallet.settlementCycle, lang, wallet.settlementCycleLabel)}
             </span>
           </span>
 
@@ -225,39 +267,102 @@ export const WalletScreen: React.FC<WalletScreenProps> = ({
         </div>
       </section>
 
-      {/* Summary Tiles */}
-      <div className="grid grid-cols-3 gap-2">
-        <div className="rounded-2xl bg-surface-container-low border border-outline-variant/30 p-3 text-center">
-          <p className="text-[10px] font-bold text-on-surface-variant">
-            {lang === 'ar' ? 'تحصيل COD' : 'COD'}
-          </p>
-          <p className="font-telemetry text-sm font-extrabold text-on-surface tabular-nums mt-1">
-            {formatMoney(wallet.totalCodCollected)} {curr}
-          </p>
-        </div>
-        <div className="rounded-2xl bg-surface-container-low border border-outline-variant/30 p-3 text-center">
-          <p className="text-[10px] font-bold text-on-surface-variant">
-            {lang === 'ar' ? 'العمولات' : 'Commission'}
-          </p>
-          <p className="font-telemetry text-sm font-extrabold text-primary tabular-nums mt-1">
-            {formatMoney(wallet.totalCommissionEarned)} {curr}
-          </p>
-        </div>
-        <div className="rounded-2xl bg-surface-container-low border border-outline-variant/30 p-3 text-center">
-          <p className="text-[10px] font-bold text-on-surface-variant">
-            {lang === 'ar' ? 'مدفوع من جيبي' : 'Out of Pocket'}
-          </p>
-          <p className="font-telemetry text-sm font-extrabold text-secondary tabular-nums mt-1">
-            {formatMoney(wallet.totalOutOfPocket)} {curr}
-          </p>
-        </div>
+      {/* Unified Statement Breakdown: «لك» vs «عليك» */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        {/* Credits Card («لك») */}
+        <section className="rounded-2xl bg-surface-container-low border border-primary/30 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-outline-variant/25">
+            <div className="flex items-center gap-2">
+              <div className="w-7 h-7 rounded-lg bg-primary/15 text-primary flex items-center justify-center">
+                <ArrowDownLeft className="w-4 h-4" />
+              </div>
+              <h3 className="text-sm font-extrabold text-primary">
+                {lang === 'ar' ? 'لك (مستحقاتك)' : 'Credits (For You)'}
+              </h3>
+            </div>
+            <span className="font-telemetry text-sm font-extrabold text-primary tabular-nums">
+              +{formatMoney(totalCredit)} {curr}
+            </span>
+          </div>
+
+          <div className="space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-on-surface-variant font-bold">
+                {lang === 'ar' ? 'عمولات التوصيل' : 'Commissions'}
+              </span>
+              <span className="font-telemetry font-extrabold text-on-surface tabular-nums">
+                {formatMoney(commission)} {curr}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-on-surface-variant font-bold">
+                {lang === 'ar' ? 'راتب / مكافآت' : 'Salary / Bonuses'}
+              </span>
+              <span className="font-telemetry font-extrabold text-on-surface tabular-nums">
+                {formatMoney(salaryBonus)} {curr}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-on-surface-variant font-bold">
+                {lang === 'ar' ? 'مدفوع للتاجر' : 'Paid to Merchant'}
+              </span>
+              <span className="font-telemetry font-extrabold text-on-surface tabular-nums">
+                {formatMoney(outOfPocket)} {curr}
+              </span>
+            </div>
+          </div>
+        </section>
+
+        {/* Debits Card («عليك») */}
+        <section className="rounded-2xl bg-surface-container-low border border-tertiary/30 p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-outline-variant/25">
+            <div className="flex items-center gap-2">
+              <div className="w-7 h-7 rounded-lg bg-tertiary/15 text-tertiary flex items-center justify-center">
+                <ArrowUpRight className="w-4 h-4" />
+              </div>
+              <h3 className="text-sm font-extrabold text-tertiary">
+                {lang === 'ar' ? 'عليك (التزاماتك)' : 'Debits (Owed)'}
+              </h3>
+            </div>
+            <span className="font-telemetry text-sm font-extrabold text-tertiary tabular-nums">
+              -{formatMoney(totalDebit)} {curr}
+            </span>
+          </div>
+
+          <div className="space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-on-surface-variant font-bold">
+                {lang === 'ar' ? 'COD غير مورّد / عُهد' : 'Unremitted COD / Custody'}
+              </span>
+              <span className="font-telemetry font-extrabold text-on-surface tabular-nums">
+                {formatMoney(codPending)} {curr}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-on-surface-variant font-bold">
+                {lang === 'ar' ? 'سُلف / خصومات' : 'Advances / Deductions'}
+              </span>
+              <span className="font-telemetry font-extrabold text-on-surface tabular-nums">
+                {formatMoney(advancesDeductions)} {curr}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-on-surface-variant font-bold">
+                {lang === 'ar' ? 'عجز' : 'Shortage'}
+              </span>
+              <span className="font-telemetry font-extrabold text-on-surface tabular-nums">
+                {formatMoney(shortage)} {curr}
+              </span>
+            </div>
+          </div>
+        </section>
       </div>
 
       {/* Transactions Ledger */}
       <section className="space-y-2.5">
         <div className="flex items-center gap-2 text-xs font-extrabold text-on-surface">
           <Banknote className="w-4 h-4 text-primary" />
-          <span>{lang === 'ar' ? 'سجل حركات المحفظة' : 'Wallet Transactions'}</span>
+          <span>{lang === 'ar' ? 'سجل الحركات المالية' : 'Wallet Transactions'}</span>
         </div>
 
         {loading && wallet.transactions.length === 0 ? (
