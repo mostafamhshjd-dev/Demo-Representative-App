@@ -49,19 +49,24 @@ export function estimateMinutes(km: number): number {
 /**
  * Normalize phone numbers for WhatsApp https://wa.me/ links (defaults Egypt +20 if starting with 01).
  */
-export function formatWhatsAppUrl(phone: string): string {
+export function formatWhatsAppUrl(phone: string, message?: string): string {
   const digits = (phone || '').replace(/[^\d+]/g, '');
-  if (!digits) return 'https://wa.me/';
-  if (digits.startsWith('+')) {
-    return `https://wa.me/${digits.slice(1)}`;
+  let base = 'https://wa.me/';
+  if (digits) {
+    if (digits.startsWith('+')) {
+      base = `https://wa.me/${digits.slice(1)}`;
+    } else if (digits.startsWith('00')) {
+      base = `https://wa.me/${digits.slice(2)}`;
+    } else if (digits.startsWith('01') && digits.length === 11) {
+      base = `https://wa.me/2${digits}`;
+    } else {
+      base = `https://wa.me/${digits}`;
+    }
   }
-  if (digits.startsWith('00')) {
-    return `https://wa.me/${digits.slice(2)}`;
+  if (message && message.trim()) {
+    return `${base}?text=${encodeURIComponent(message.trim())}`;
   }
-  if (digits.startsWith('01') && digits.length === 11) {
-    return `https://wa.me/2${digits}`;
-  }
-  return `https://wa.me/${digits}`;
+  return base;
 }
 
 /**

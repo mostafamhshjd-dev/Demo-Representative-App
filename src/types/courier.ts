@@ -1,6 +1,6 @@
 export type Language = 'ar' | 'en';
 export type ThemeMode = 'dark' | 'light';
-export type ActiveTab = 'tasks' | 'route' | 'map' | 'custody' | 'profile';
+export type ActiveTab = 'tasks' | 'route' | 'map' | 'shifts' | 'wallet' | 'custody' | 'profile';
 export type TaskCategory =
   | 'delivery'
   | 'pickup'
@@ -298,6 +298,7 @@ export interface DispatchOffer {
   expiresAtMs: number;
   ttlSeconds: number;
   currencySymbol?: string;
+  financialRoutingMode?: FinancialRoutingMode;
   shipmentIds: string[];
   orders: DispatchOfferOrderItem[];
 }
@@ -319,6 +320,11 @@ export interface ActiveRouteStop {
   merchantLng?: number | null;
   merchantDistanceKm?: number | null;
   isPickedUpFromMerchant: boolean;
+  acceptedAtMs?: number | null;
+  arrivedMerchantAtMs?: number | null;
+  paidOutOfPocketAmount?: number;
+  createdAt?: string;
+  completedAt?: string;
   address: string;
   district: string;
   itemsSummary: string;
@@ -348,5 +354,100 @@ export interface ActiveRouteSummary {
   totalDistanceKm: number | null;
   totalCod: number;
   currencySymbol?: string;
+  financialRoutingMode?: FinancialRoutingMode;
   stops: ActiveRouteStop[];
 }
+
+export type FinancialRoutingMode =
+  | 'normal'
+  | 'prepaid_only'
+  | 'salary_street_settlement'
+  | 'suspended_settlement';
+
+export type SettlementCycle = 'daily' | 'weekly' | 'monthly';
+
+export type ShiftRunStatus = 'not_started' | 'active' | 'on_break' | 'ended';
+
+export interface ShiftTemplate {
+  id: string;
+  name: string;
+  startTime: string;
+  endTime: string;
+  zoneName?: string;
+  maxCouriers?: number;
+  bookedCount?: number;
+  isBookedForDate?: Record<string, boolean>;
+  hourlyBonus?: number;
+}
+
+export interface BookedShift {
+  id: string;
+  templateId?: string;
+  name: string;
+  shiftDate: string; // YYYY-MM-DD
+  startTime: string;
+  endTime: string;
+  status: ShiftRunStatus;
+  startedAtMs?: number | null;
+  endedAtMs?: number | null;
+  breakStartedAtMs?: number | null;
+  totalBreakSeconds?: number;
+  ordersCompleted?: number;
+}
+
+export interface ShiftsStateSummary {
+  templates: ShiftTemplate[];
+  bookedShifts: BookedShift[];
+  currentShift: BookedShift | null;
+  todayOrdersCount: number;
+  todayDeliveredCount: number;
+  unavailable?: boolean;
+}
+
+export type WalletTxType =
+  | 'cod_collection'
+  | 'delivery_commission'
+  | 'merchant_out_of_pocket'
+  | 'settlement'
+  | 'salary'
+  | 'admin_adjustment'
+  | 'other';
+
+export interface WalletTransaction {
+  id: string;
+  type: WalletTxType;
+  typeLabel?: string;
+  amount: number; // positive = for courier (لك), negative = owed by courier (عليك)
+  direction: 'credit' | 'debit';
+  description: string;
+  trackingNumber?: string;
+  createdAt: string;
+}
+
+export interface WalletSummary {
+  netBalance: number; // >0 => لك (credit), <0 => عليك (debit), ===0 => متصفي
+  currencySymbol?: string;
+  settlementCycle: SettlementCycle;
+  financialRoutingMode: FinancialRoutingMode;
+  totalCodCollected: number;
+  totalCommissionEarned: number;
+  totalOutOfPocket: number;
+  transactions: WalletTransaction[];
+  unavailable?: boolean;
+}
+
+export type SosReason = 'vehicle_breakdown' | 'accident' | 'medical' | 'other';
+
+export type OtpOperationType = 'rescue_transfer' | 'merchant_return';
+
+export interface RescueTransferLogItem {
+  id: string;
+  type: OtpOperationType;
+  trackingNumber: string;
+  counterpartName?: string;
+  status: 'pending' | 'verified' | 'completed' | 'failed';
+  statusLabel?: string;
+  notes?: string;
+  createdAt: string;
+}
+

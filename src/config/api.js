@@ -795,4 +795,51 @@ export const webstackApi = {
     apiRequest('/courier/active_route.php', {
       method: 'GET',
     }),
+
+  // single_map Delivery Suite Endpoints (gracefully handled in UI if not yet deployed)
+  getShiftTemplates: () =>
+    apiRequest('/courier/shift_templates.php', {
+      method: 'GET',
+    }),
+
+  getShifts: (params) =>
+    apiRequest('/courier/shifts.php', {
+      method: 'GET',
+      query: params,
+    }),
+
+  bookShift: (payload) =>
+    apiRequest('/courier/shifts.php', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  shiftAction: (payload) =>
+    apiRequest('/courier/shift_action.php', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  getWallet: (params) =>
+    apiRequest('/courier/wallet.php', {
+      method: 'GET',
+      query: params,
+    }),
+
+  sendSos: (payload) =>
+    apiRequest('/courier/sos.php', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  getRescueTransfers: () =>
+    apiRequest('/courier/rescue_transfers.php', {
+      method: 'GET',
+    }),
+
+  verifyOtpOperation: (payload) =>
+    apiRequest('/courier/otp_verify.php', {
+      method: 'POST',
+      body: payload,
+    }),
 };

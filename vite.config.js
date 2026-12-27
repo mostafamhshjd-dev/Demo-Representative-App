@@ -37,6 +37,7 @@ export default defineConfig({
         manualChunks: {
           'vendor-react': ['react', 'react-dom'],
           'vendor-leaflet': ['leaflet'],
+          'vendor-maplibre': ['maplibre-gl'],
           'vendor-icons': ['lucide-react'],
           'vendor-barcode': ['jsbarcode', 'qrcode.react'],
           'vendor-scanner': ['html5-qrcode'],

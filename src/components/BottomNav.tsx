@@ -1,5 +1,5 @@
 import React from 'react';
-import { ClipboardList, Compass, Route, UserCheck, Wallet } from 'lucide-react';
+import { ClipboardList, Clock, Compass, Route, UserCheck, Wallet } from 'lucide-react';
 import { ActiveTab, Language } from '../types/courier';
 import { t } from '../i18n/translations';
 
@@ -24,9 +24,33 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   activeRouteCount = 0,
   onChange,
 }) => {
+  const deliveryModeItems: Array<{ id: ActiveTab; label: string; icon: React.ReactNode; badge?: number }> = [
+    {
+      id: 'route',
+      label: lang === 'ar' ? 'الطلبات' : 'Orders',
+      icon: <Route className="w-5 h-5" />,
+      badge: activeRouteCount > 0 ? activeRouteCount : undefined,
+    },
+    {
+      id: 'map',
+      label: lang === 'ar' ? 'الخريطة' : 'Map',
+      icon: <Compass className="w-5 h-5" />,
+    },
+    {
+      id: 'shifts',
+      label: lang === 'ar' ? 'الشفتات' : 'Shifts',
+      icon: <Clock className="w-5 h-5" />,
+    },
+    {
+      id: 'wallet',
+      label: lang === 'ar' ? 'المحفظة' : 'Wallet',
+      icon: <Wallet className="w-5 h-5" />,
+    },
+  ];
+
   const routeItem: { id: ActiveTab; label: string; icon: React.ReactNode; badge?: number } = {
     id: 'route',
-    label: singleMapMode ? t(lang, 'navDeliveryRoute') : t(lang, 'navRoute'),
+    label: t(lang, 'navRoute'),
     icon: <Route className="w-5 h-5" />,
     badge: activeRouteCount > 0 ? activeRouteCount : undefined,
   };
@@ -38,8 +62,9 @@ export const BottomNav: React.FC<BottomNavProps> = ({
     badge: pendingCount > 0 ? pendingCount : undefined,
   };
 
-  const allItems: Array<{ id: ActiveTab; label: string; icon: React.ReactNode; badge?: number }> = [
-    ...(dispatchActive && singleMapMode ? [routeItem, tasksItem] : [tasksItem, ...(dispatchActive ? [routeItem] : [])]),
+  const classicItems: Array<{ id: ActiveTab; label: string; icon: React.ReactNode; badge?: number }> = [
+    tasksItem,
+    ...(dispatchActive ? [routeItem] : []),
     {
       id: 'map',
       label: t(lang, 'navMap'),
@@ -56,6 +81,8 @@ export const BottomNav: React.FC<BottomNavProps> = ({
       icon: <UserCheck className="w-5 h-5" />,
     },
   ];
+
+  const allItems = singleMapMode ? deliveryModeItems : classicItems;
   const items = liveMapEnabled ? allItems : allItems.filter((item) => item.id !== 'map');
   const gridColsClass =
     items.length === 5

@@ -38,6 +38,9 @@ export interface OutcomeSubmissionPayload {
   proof_photo_name?: string;
   lat: number;
   lng: number;
+  delivered_lat?: number;
+  delivered_lng?: number;
+  courier_user_id?: string;
 }
 
 interface OutcomeBottomSheetProps {
@@ -47,6 +50,7 @@ interface OutcomeBottomSheetProps {
   courierLocation: GeoPoint;
   lang: Language;
   submitting: boolean;
+  initialOutcome?: DeliveryOutcome;
   onClose: () => void;
   onSubmit: (payload: OutcomeSubmissionPayload) => Promise<void>;
   onNotify?: (message: string, variant?: 'success' | 'info' | 'error') => void;
@@ -99,6 +103,7 @@ export const OutcomeBottomSheet: React.FC<OutcomeBottomSheetProps> = ({
   courierLocation,
   lang,
   submitting,
+  initialOutcome = 'delivered',
   onClose,
   onSubmit,
 }) => {
@@ -128,12 +133,18 @@ export const OutcomeBottomSheet: React.FC<OutcomeBottomSheetProps> = ({
   }
   if (open && shipment && lastShipmentIdRef.current !== shipment.id) {
     lastShipmentIdRef.current = shipment.id;
-    setOutcome('delivered');
+    setOutcome(initialOutcome || 'delivered');
     setCollectedAmount('');
     setReturnShippingPayer(null);
     setCollectedShippingAmount('');
     setDeliveredPieces(1);
-    setReason('');
+    setReason(
+      initialOutcome === 'postponed'
+        ? POSTPONE_REASONS[lang][0]
+        : initialOutcome === 'full_return'
+          ? RETURN_REASONS[lang][0]
+          : ''
+    );
     setNotes('');
     setProofPreview(null);
     setProofName('');
@@ -340,6 +351,8 @@ export const OutcomeBottomSheet: React.FC<OutcomeBottomSheetProps> = ({
       proof_photo_name: proofName || undefined,
       lat: coords.lat,
       lng: coords.lng,
+      delivered_lat: coords.lat,
+      delivered_lng: coords.lng,
     };
 
     if (outcome === 'delivered') {

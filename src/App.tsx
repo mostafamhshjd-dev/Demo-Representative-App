@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BOOT_TENANT_STATE,
   clearAuthSession,
@@ -26,14 +26,21 @@ import {
   CourierProfile,
   CustodyParcel,
   CustodySummary,
+  DeliveryOutcome,
   DispatchOffer,
   GeoPoint,
   Language,
   MerchantReturnBatch,
+  OtpOperationType,
+  RescueTransferLogItem,
   ShipmentTask,
+  ShiftsStateSummary,
+  ShiftTemplate,
+  SosReason,
   TenantBranding,
   ThemeMode,
   TransferHandoff,
+  WalletSummary,
 } from './types/courier';
 import {
   DEFAULT_CAIRO_COORDS,
@@ -49,10 +56,17 @@ import {
   normalizeActiveRouteResponse,
   normalizeDispatchOffersResponse,
 } from './utils/dispatchAdapters';
+import {
+  isEndpointUnavailableError,
+  normalizeRescueTransfers,
+  normalizeShiftsResponse,
+  normalizeWalletResponse,
+} from './utils/deliveryAdapters';
 import { t } from './i18n/translations';
 import { AppHeader } from './components/AppHeader';
 import { BottomNav } from './components/BottomNav';
 import { DispatchOfferModal } from './components/DispatchOfferModal';
+import { EmergencyOtpModal } from './components/EmergencyOtpModal';
 import { ToastBanner, ToastMessage } from './components/ToastBanner';
 import {
   OutcomeBottomSheet,
@@ -60,7 +74,9 @@ import {
 } from './components/OutcomeBottomSheet';
 import { LoginScreen } from './screens/LoginScreen';
 import { TasksScreen } from './screens/TasksScreen';
-import { ActiveRouteScreen } from './screens/ActiveRouteScreen';
+import { DeliveryOrdersScreen } from './screens/DeliveryOrdersScreen';
+import { ShiftsScreen } from './screens/ShiftsScreen';
+import { WalletScreen } from './screens/WalletScreen';
 import { ShipmentDetailsScreen } from './screens/ShipmentDetailsScreen';
 import {
   PickupBatchScreen,
@@ -69,9 +85,34 @@ import {
 import { CustodyScreen } from './screens/CustodyScreen';
 import { SmartMapScreen } from './screens/SmartMapScreen';
 import { ProfileScreen } from './screens/ProfileScreen';
-import { startSilentLocationService } from './services/backgroundLocation';
+import {
+  captureFreshGps,
+  pushImmediateLocation,
+  startSilentLocationService,
+} from './services/backgroundLocation';
 
-const DISPATCH_POLL_INTERVAL_MS = 4000;
+// Lazy-load MapLibre GL map so single/multi tenants never download it
+const DeliveryMapScreen = React.lazy(() => import('./screens/DeliveryMapScreen'));
+
+const DISPATCH_POLL_INTERVAL_MS = 7000;
+
+const EMPTY_SHIFTS_STATE: ShiftsStateSummary = {
+  templates: [],
+  bookedShifts: [],
+  currentShift: null,
+  todayOrdersCount: 0,
+  todayDeliveredCount: 0,
+};
+
+const EMPTY_WALLET_STATE: WalletSummary = {
+  netBalance: 0,
+  settlementCycle: 'daily',
+  financialRoutingMode: 'normal',
+  totalCodCollected: 0,
+  totalCommissionEarned: 0,
+  totalOutOfPocket: 0,
+  transactions: [],
+};
 
 const EMPTY_ACTIVE_ROUTE: ActiveRouteSummary = {
   totalStops: 0,
@@ -216,11 +257,28 @@ export default function App() {
   const [activeRoute, setActiveRoute] = useState<ActiveRouteSummary>(EMPTY_ACTIVE_ROUTE);
   const [activeRouteLoading, setActiveRouteLoading] = useState(false);
   const [confirmingRoutePickupId, setConfirmingRoutePickupId] = useState<string | null>(null);
+  const [deliveringStopId, setDeliveringStopId] = useState<string | null>(null);
   const [pickedUpStopIds, setPickedUpStopIds] = useState<Set<string>>(() => new Set());
+
+  const [shiftsState, setShiftsState] = useState<ShiftsStateSummary>(EMPTY_SHIFTS_STATE);
+  const [shiftsLoading, setShiftsLoading] = useState(false);
+  const [shiftActing, setShiftActing] = useState(false);
+  const [shiftBookingKey, setShiftBookingKey] = useState<string | null>(null);
+
+  const [walletState, setWalletState] = useState<WalletSummary>(EMPTY_WALLET_STATE);
+  const [walletLoading, setWalletLoading] = useState(false);
+
+  const [emergencyOpen, setEmergencyOpen] = useState(false);
+  const [rescueLogs, setRescueLogs] = useState<RescueTransferLogItem[]>([]);
+  const [rescueUnavailable, setRescueUnavailable] = useState(false);
+  const [rescueLogsLoading, setRescueLogsLoading] = useState(false);
+  const [sosSubmitting, setSosSubmitting] = useState(false);
+  const [otpSubmitting, setOtpSubmitting] = useState(false);
 
   const [selectedShipment, setSelectedShipment] = useState<ShipmentTask | null>(null);
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [outcomeTarget, setOutcomeTarget] = useState<ShipmentTask | null>(null);
+  const [outcomeInitialMode, setOutcomeInitialMode] = useState<DeliveryOutcome>('delivered');
   const [outcomeSubmitting, setOutcomeSubmitting] = useState(false);
   const [confirmingPickupId, setConfirmingPickupId] = useState<string | null>(null);
   const [deliveringMerchantBatchId, setDeliveringMerchantBatchId] = useState<string | null>(null);
@@ -318,7 +376,13 @@ export default function App() {
     setDispatchRespondingAction(null);
     setActiveRoute(EMPTY_ACTIVE_ROUTE);
     setConfirmingRoutePickupId(null);
+    setDeliveringStopId(null);
     setPickedUpStopIds(new Set());
+    setShiftsState(EMPTY_SHIFTS_STATE);
+    setWalletState(EMPTY_WALLET_STATE);
+    setEmergencyOpen(false);
+    setRescueLogs([]);
+    setRescueUnavailable(false);
     dismissedOfferIdsRef.current.clear();
     alertedOfferIdsRef.current.clear();
     currentlyShownOfferIdRef.current = null;
@@ -814,6 +878,71 @@ export default function App() {
     [lang, notify]
   );
 
+  // Load Shifts & Templates (strictly for single_map)
+  const loadShifts = useCallback(async (options?: { silent?: boolean }) => {
+    const silent = Boolean(options?.silent);
+    if (!silent) setShiftsLoading(true);
+    try {
+      const [tplRes, shiftsRes] = await Promise.allSettled([
+        webstackApi.getShiftTemplates(),
+        webstackApi.getShifts({ courier_user_id: courierRef.current.id }),
+      ]);
+      const tplUnavailable =
+        tplRes.status === 'rejected' && isEndpointUnavailableError(tplRes.reason);
+      const shiftsUnavailable =
+        shiftsRes.status === 'rejected' && isEndpointUnavailableError(shiftsRes.reason);
+      if (tplUnavailable && shiftsUnavailable) {
+        setShiftsState((prev) => ({ ...prev, unavailable: true }));
+        return;
+      }
+      const normalized = normalizeShiftsResponse(
+        tplRes.status === 'fulfilled' ? tplRes.value : null,
+        shiftsRes.status === 'fulfilled' ? shiftsRes.value : null
+      );
+      setShiftsState({ ...normalized, unavailable: false });
+    } catch {
+      setShiftsState((prev) => ({ ...prev, unavailable: true }));
+    } finally {
+      if (!silent) setShiftsLoading(false);
+    }
+  }, []);
+
+  // Load Wallet & Smart Financial Routing (strictly for single_map)
+  const loadWallet = useCallback(async (options?: { silent?: boolean }) => {
+    const silent = Boolean(options?.silent);
+    if (!silent) setWalletLoading(true);
+    try {
+      const raw = await webstackApi.getWallet({ courier_user_id: courierRef.current.id });
+      const normalized = normalizeWalletResponse(raw);
+      setWalletState({ ...normalized, unavailable: false });
+      if (normalized.currencySymbol) {
+        setApiCurrencySymbol((prev) => prev || normalized.currencySymbol || '');
+      }
+    } catch (err) {
+      if (isEndpointUnavailableError(err)) {
+        setWalletState((prev) => ({ ...prev, unavailable: true }));
+      }
+    } finally {
+      if (!silent) setWalletLoading(false);
+    }
+  }, []);
+
+  // Load Rescue Transfers & OTP Logs (strictly for single_map)
+  const loadRescueLogs = useCallback(async () => {
+    setRescueLogsLoading(true);
+    try {
+      const raw = await webstackApi.getRescueTransfers();
+      setRescueLogs(normalizeRescueTransfers(raw));
+      setRescueUnavailable(false);
+    } catch (err) {
+      if (isEndpointUnavailableError(err)) {
+        setRescueUnavailable(true);
+      }
+    } finally {
+      setRescueLogsLoading(false);
+    }
+  }, []);
+
   // Smart Auto-Sync:
   // - Initial load on sign in (only when document is visible; otherwise deferred until return)
   // - Polling interval controlled by COURIER_POLL_SECONDS (default 60s; 15s on VPS)
@@ -947,16 +1076,43 @@ export default function App() {
     [loadTasks, loadCustody]
   );
 
-  // Always-on silent Background Geolocation service (Android foreground service + 30s / 50m updates)
+  // Always-on silent Background Geolocation service:
+  // - single/multi: unchanged 30s / 50m default
+  // - single_map with active shift or active order: fast 9s updates (8-10s range)
+  const isSingleMapModeEarly =
+    (tenantBranding?.branchMode ?? courier.branchMode) === 'single_map';
+  const hasActiveDeliveryShiftOrOrder =
+    shiftsState.currentShift?.status === 'active' ||
+    shiftsState.currentShift?.status === 'on_break' ||
+    activeRoute.remainingStops > 0;
+
   useEffect(() => {
     if (!isAuthenticated) return;
-    const handle = startSilentLocationService((point) => {
-      setCourierLocation(point);
-    });
+    const handle = startSilentLocationService(
+      (point) => {
+        setCourierLocation(point);
+      },
+      isSingleMapModeEarly
+        ? {
+            intervalMs: hasActiveDeliveryShiftOrOrder ? 9_000 : 30_000,
+            minDistanceMeters: hasActiveDeliveryShiftOrOrder ? 20 : 50,
+            enabled:
+              shiftsState.currentShift?.status !== 'ended' || activeRoute.remainingStops > 0,
+            courierUserId: courier.id,
+          }
+        : undefined
+    );
     return () => {
       handle.stop();
     };
-  }, [isAuthenticated]);
+  }, [
+    isAuthenticated,
+    isSingleMapModeEarly,
+    hasActiveDeliveryShiftOrOrder,
+    shiftsState.currentShift?.status,
+    activeRoute.remainingStops,
+    courier.id,
+  ]);
 
   // Login Handler -> POST /auth/login.php
   const handleLoginSubmit = async (
@@ -1014,12 +1170,13 @@ export default function App() {
       responseBranding || tenantBrandingRef.current,
       profile
     );
+    const isLoginSingleMap = loginCaps.branchMode === 'single_map';
     hasDefaultedToRouteRef.current = false;
     saveAuthSession(token, profile, false);
     setCourier(profile);
     setIsAuthenticated(true);
-    setActiveTab(loginCaps.instantDispatchActive ? 'route' : 'tasks');
-    if (loginCaps.instantDispatchActive) {
+    setActiveTab(isLoginSingleMap || loginCaps.instantDispatchActive ? 'route' : 'tasks');
+    if (isLoginSingleMap || loginCaps.instantDispatchActive) {
       hasDefaultedToRouteRef.current = true;
     }
     notify(
@@ -1085,6 +1242,19 @@ export default function App() {
         ...payload,
         lat: typeof payload.lat === 'number' ? payload.lat : courierLocation.lat,
         lng: typeof payload.lng === 'number' ? payload.lng : courierLocation.lng,
+        delivered_lat:
+          typeof payload.delivered_lat === 'number'
+            ? payload.delivered_lat
+            : typeof payload.lat === 'number'
+              ? payload.lat
+              : courierLocation.lat,
+        delivered_lng:
+          typeof payload.delivered_lng === 'number'
+            ? payload.delivered_lng
+            : typeof payload.lng === 'number'
+              ? payload.lng
+              : courierLocation.lng,
+        courier_user_id: courier.id,
       };
       await webstackApi.updateShipmentStatus(payloadWithGps as unknown as Record<string, unknown>);
 
@@ -1363,26 +1533,40 @@ export default function App() {
     [tenantBranding, courier]
   );
   const isSingleMapDelivery = tenantCaps.branchMode === 'single_map';
-  dispatchActiveRef.current = tenantCaps.instantDispatchActive;
+  dispatchActiveRef.current = isSingleMapDelivery || tenantCaps.instantDispatchActive;
 
-  // Land automatically on «طلبات الدليفري / خط السير» as primary screen for single_map + dispatch_enabled
+  // Land automatically on «الطلبات» (route) for single_map
   useEffect(() => {
-    if (isAuthenticated && tenantCaps.instantDispatchActive && !hasDefaultedToRouteRef.current) {
+    if (
+      isAuthenticated &&
+      (isSingleMapDelivery || tenantCaps.instantDispatchActive) &&
+      !hasDefaultedToRouteRef.current
+    ) {
       hasDefaultedToRouteRef.current = true;
       setActiveTab('route');
     }
-  }, [isAuthenticated, tenantCaps.instantDispatchActive]);
+  }, [isAuthenticated, isSingleMapDelivery, tenantCaps.instantDispatchActive]);
 
-  // Redirect away from map or route tabs automatically if disabled for this tenant
+  // Initial load of single_map Wallet & Shifts silently when entering single_map
+  useEffect(() => {
+    if (!isAuthenticated || !isSingleMapDelivery) return;
+    void loadWallet({ silent: true });
+    void loadShifts({ silent: true });
+  }, [isAuthenticated, isSingleMapDelivery, loadWallet, loadShifts]);
+
+  // Redirect away from map/route/shifts/wallet tabs automatically if disabled for this tenant
   useEffect(() => {
     if (!tenantCaps.liveMapEnabled && activeTab === 'map') {
       setActiveTab('tasks');
       setFocusedMapTaskId(null);
     }
-    if (!tenantCaps.instantDispatchActive && activeTab === 'route') {
+    if (!isSingleMapDelivery && !tenantCaps.instantDispatchActive && activeTab === 'route') {
       setActiveTab('tasks');
     }
-  }, [tenantCaps.liveMapEnabled, tenantCaps.instantDispatchActive, activeTab]);
+    if (!isSingleMapDelivery && (activeTab === 'shifts' || activeTab === 'wallet')) {
+      setActiveTab('tasks');
+    }
+  }, [tenantCaps.liveMapEnabled, tenantCaps.instantDispatchActive, isSingleMapDelivery, activeTab]);
 
   // Strict Instant Dispatch mode (ONLY single_map + dispatch_enabled === true):
   // - Polls GET /api/v1/courier/dispatch_offers.php every 4 seconds while authenticated, online, and visible
@@ -1390,7 +1574,7 @@ export default function App() {
   // - Stops immediately when offline, in background, or outside dispatch mode
   // - Plays distinct alert sound + vibration pattern when a brand new offer arrives
   useEffect(() => {
-    if (!isAuthenticated || !tenantCaps.instantDispatchActive) {
+    if (!isAuthenticated || (!isSingleMapDelivery && !tenantCaps.instantDispatchActive)) {
       setDispatchOffers([]);
       setDispatchRespondingAction(null);
       setActiveRoute(EMPTY_ACTIVE_ROUTE);
@@ -1518,7 +1702,7 @@ export default function App() {
       stopTimer();
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [isAuthenticated, tenantCaps.instantDispatchActive, isOnline, loadActiveRoute]);
+  }, [isAuthenticated, isSingleMapDelivery, tenantCaps.instantDispatchActive, isOnline, loadActiveRoute]);
 
   const handleRespondDispatchOffer = useCallback(
     async (offer: DispatchOffer, action: 'accept' | 'reject') => {
@@ -1555,7 +1739,10 @@ export default function App() {
         if (status === 409) {
           dismissedOfferIdsRef.current.add(offer.id);
           setDispatchOffers((prev) => prev.filter((item) => item.id !== offer.id));
-          notify(t(lang, 'dispatchOfferTaken'), 'error');
+          notify(
+            lang === 'ar' ? 'تم قبول الطلب من مندوب آخر' : t(lang, 'dispatchOfferTaken'),
+            'error'
+          );
         } else {
           const msg =
             err instanceof Error && err.message
@@ -1623,20 +1810,25 @@ export default function App() {
   );
 
   const handleConfirmMerchantPickup = useCallback(
-    async (stop: ActiveRouteStop) => {
+    async (stop: ActiveRouteStop, paidOutOfPocketAmount?: number) => {
       if (routePickupInFlightRef.current) return;
       routePickupInFlightRef.current = true;
       setConfirmingRoutePickupId(stop.id);
       try {
+        const freshPt = await captureFreshGps(courierLocation);
         await webstackApi.confirmPickup({
           shipment_id: stop.shipmentId,
           tracking_number: stop.trackingNumber,
+          courier_user_id: courier.id,
           action: 'confirm_pickup',
           status: 'picked_up',
           status_id: 5,
           received_via: 'manual',
-          lat: courierLocation.lat,
-          lng: courierLocation.lng,
+          lat: freshPt.lat,
+          lng: freshPt.lng,
+          ...(paidOutOfPocketAmount && paidOutOfPocketAmount > 0
+            ? { paid_out_of_pocket_amount: paidOutOfPocketAmount }
+            : {}),
         });
 
         setPickedUpStopIds((prev) => {
@@ -1650,15 +1842,31 @@ export default function App() {
           ...prev,
           stops: prev.stops.map((s) =>
             s.id === stop.id || s.shipmentId === stop.shipmentId
-              ? { ...s, isPickedUpFromMerchant: true, status: 'picked_up', statusId: 5 }
+              ? {
+                  ...s,
+                  isPickedUpFromMerchant: true,
+                  status: 'picked_up',
+                  statusId: 5,
+                  paidOutOfPocketAmount: paidOutOfPocketAmount ?? s.paidOutOfPocketAmount,
+                }
               : s
           ),
         }));
 
         if (soundEnabledRef.current) playFeedbackChime();
-        notify(t(lang, 'deliveryMerchantPickedUpToast'), 'success');
+        notify(
+          paidOutOfPocketAmount && paidOutOfPocketAmount > 0
+            ? lang === 'ar'
+              ? 'تم تأكيد الاستلام وتسجيل المبلغ المدفوع من جيبك في المحفظة'
+              : 'Pickup confirmed and out-of-pocket amount logged'
+            : t(lang, 'deliveryMerchantPickedUpToast'),
+          'success'
+        );
         void loadTasks({ silent: true, queueIfBusy: true });
         void loadActiveRoute({ silent: true });
+        if (paidOutOfPocketAmount && paidOutOfPocketAmount > 0) {
+          void loadWallet({ silent: true });
+        }
       } catch (err) {
         const msg =
           err instanceof Error && err.message
@@ -1672,11 +1880,299 @@ export default function App() {
         setConfirmingRoutePickupId(null);
       }
     },
-    [courierLocation.lat, courierLocation.lng, lang, loadActiveRoute, loadTasks, notify]
+    [courier.id, courierLocation, lang, loadActiveRoute, loadTasks, loadWallet, notify]
   );
 
-  const handleUpdateRouteStopStatus = useCallback(
-    (shipment: ShipmentTask) => {
+  // One-tap Full Delivery in single_map (auto-captures fresh GPS & sends delivered_lat / delivered_lng!)
+  const handleQuickFullDelivery = useCallback(
+    async (stop: ActiveRouteStop) => {
+      if (deliveringStopId) return;
+      setDeliveringStopId(stop.id);
+      try {
+        const freshPt = await captureFreshGps(courierLocation);
+        setCourierLocation(freshPt);
+        await webstackApi.updateShipmentStatus({
+          shipment_id: stop.shipmentId,
+          tracking_number: stop.trackingNumber,
+          courier_user_id: courier.id,
+          status: 'delivered',
+          collected_amount: stop.isPrepaid ? 0 : stop.codAmount,
+          lat: freshPt.lat,
+          lng: freshPt.lng,
+          delivered_lat: freshPt.lat,
+          delivered_lng: freshPt.lng,
+        });
+
+        setActiveRoute((prev) => {
+          const nextStops = prev.stops.map((s) =>
+            s.id === stop.id || s.shipmentId === stop.shipmentId
+              ? {
+                  ...s,
+                  isCompleted: true,
+                  status: 'delivered',
+                  statusId: 8,
+                  completedAt: new Date().toISOString(),
+                }
+              : s
+          );
+          const completedStops = nextStops.filter((s) => s.isCompleted).length;
+          return {
+            ...prev,
+            stops: nextStops,
+            completedStops,
+            remainingStops: nextStops.length - completedStops,
+          };
+        });
+
+        if (soundEnabledRef.current) playFeedbackChime();
+        notify(
+          lang === 'ar'
+            ? 'تم تسجيل التسليم بالكامل وحفظ موقع باب العميل بنجاح'
+            : 'Delivered in full with doorstep GPS saved',
+          'success'
+        );
+        void loadActiveRoute({ silent: true });
+        void loadWallet({ silent: true });
+        void loadTasks({ silent: true, queueIfBusy: true });
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : lang === 'ar'
+              ? 'تعذر حفظ التسليم، حاول مرة أخرى'
+              : 'Could not save delivery, please retry';
+        notify(msg, 'error');
+      } finally {
+        setDeliveringStopId(null);
+      }
+    },
+    [courier.id, courierLocation, deliveringStopId, lang, loadActiveRoute, loadTasks, loadWallet, notify]
+  );
+
+  // Shifts Actions (start / break / resume / end) with immediate GPS push on start & end
+  const handleBookShift = useCallback(
+    async (template: ShiftTemplate, mode: 'day' | 'week', dateIso: string) => {
+      const key = `${template.id}-${mode}-${dateIso}`;
+      setShiftBookingKey(key);
+      try {
+        await webstackApi.bookShift({
+          courier_user_id: courier.id,
+          template_id: template.id,
+          booking_mode: mode,
+          shift_date: dateIso,
+        });
+        if (soundEnabledRef.current) playFeedbackChime();
+        notify(
+          lang === 'ar'
+            ? mode === 'week'
+              ? 'تم حجز الشفت للأسبوع بالكامل بنجاح'
+              : 'تم حجز الشفت بنجاح'
+            : 'Shift booked successfully',
+          'success'
+        );
+        await loadShifts({ silent: true });
+      } catch (err) {
+        if (isEndpointUnavailableError(err)) {
+          notify(
+            lang === 'ar' ? 'خدمة حجز الشفتات قيد التفعيل على الخادم حالياً' : 'Shift booking not yet active',
+            'info'
+          );
+        } else {
+          notify(
+            err instanceof Error ? err.message : lang === 'ar' ? 'تعذر حجز الشفت' : 'Could not book shift',
+            'error'
+          );
+        }
+      } finally {
+        setShiftBookingKey(null);
+      }
+    },
+    [courier.id, lang, loadShifts, notify]
+  );
+
+  const handleShiftAction = useCallback(
+    async (action: 'start' | 'break_start' | 'break_end' | 'end') => {
+      if (shiftActing) return;
+      setShiftActing(true);
+      try {
+        const freshPt = await captureFreshGps(courierLocation);
+        setCourierLocation(freshPt);
+
+        // Immediately send last/start GPS to server so admin always sees exact location
+        if (action === 'start') {
+          await pushImmediateLocation(freshPt, { reason: 'shift_start', courierUserId: courier.id });
+        } else if (action === 'end') {
+          await pushImmediateLocation(freshPt, { reason: 'shift_end', courierUserId: courier.id });
+        }
+
+        await webstackApi.shiftAction({
+          courier_user_id: courier.id,
+          shift_id: shiftsState.currentShift?.id,
+          action,
+          lat: freshPt.lat,
+          lng: freshPt.lng,
+          timestamp: new Date().toISOString(),
+        });
+
+        // Optimistic update so UI responds instantaneously
+        const now = Date.now();
+        setShiftsState((prev) => {
+          const base = prev.currentShift || {
+            id: 'local-shift',
+            name: lang === 'ar' ? 'الشفت الحالي' : 'Current Shift',
+            shiftDate: new Date().toISOString().slice(0, 10),
+            startTime: '--:--',
+            endTime: '--:--',
+            status: 'not_started' as const,
+          };
+          if (action === 'start') {
+            return { ...prev, currentShift: { ...base, status: 'active', startedAtMs: now, endedAtMs: null } };
+          }
+          if (action === 'break_start') {
+            return { ...prev, currentShift: { ...base, status: 'on_break', breakStartedAtMs: now } };
+          }
+          if (action === 'break_end') {
+            const addedBreak = base.breakStartedAtMs
+              ? Math.floor((now - base.breakStartedAtMs) / 1000)
+              : 0;
+            return {
+              ...prev,
+              currentShift: {
+                ...base,
+                status: 'active',
+                breakStartedAtMs: null,
+                totalBreakSeconds: (base.totalBreakSeconds || 0) + addedBreak,
+              },
+            };
+          }
+          return { ...prev, currentShift: { ...base, status: 'ended', endedAtMs: now } };
+        });
+
+        if (soundEnabledRef.current) playFeedbackChime();
+        notify(
+          lang === 'ar'
+            ? action === 'start'
+              ? 'تم بدء الشفت وتفعيل التتبع'
+              : action === 'break_start'
+                ? 'تم بدء الاستراحة'
+                : action === 'break_end'
+                  ? 'تمت العودة من الاستراحة'
+                  : 'تم إنهاء الشفت وحفظ آخر موقع GPS'
+            : 'Shift updated successfully',
+          'success'
+        );
+        void loadShifts({ silent: true });
+      } catch (err) {
+        if (isEndpointUnavailableError(err)) {
+          notify(
+            lang === 'ar' ? 'خدمة الشفتات قيد التفعيل على الخادم حالياً' : 'Shifts endpoint not yet active',
+            'info'
+          );
+        } else {
+          notify(
+            err instanceof Error ? err.message : lang === 'ar' ? 'تعذر تحديث حالة الشفت' : 'Shift action failed',
+            'error'
+          );
+        }
+      } finally {
+        setShiftActing(false);
+      }
+    },
+    [courier.id, courierLocation, lang, loadShifts, notify, shiftActing, shiftsState.currentShift?.id]
+  );
+
+  // Emergency SOS with fresh GPS
+  const handleSendSos = useCallback(
+    async ({ reason, note }: { reason: SosReason; note: string }): Promise<boolean> => {
+      setSosSubmitting(true);
+      try {
+        const freshPt = await captureFreshGps(courierLocation);
+        setCourierLocation(freshPt);
+        await webstackApi.sendSos({
+          courier_user_id: courier.id,
+          reason,
+          note: note || undefined,
+          lat: freshPt.lat,
+          lng: freshPt.lng,
+          timestamp: new Date().toISOString(),
+        });
+        if (soundEnabledRef.current) playDispatchOfferAlert();
+        notify(
+          lang === 'ar' ? 'تم إرسال بلاغ الطوارئ وموقعك الحالي للإدارة' : 'SOS alert sent with live GPS',
+          'success'
+        );
+        return true;
+      } catch (err) {
+        if (isEndpointUnavailableError(err)) {
+          notify(
+            lang === 'ar' ? 'خدمة بلاغات الطوارئ قيد التفعيل على الخادم حالياً' : 'SOS endpoint not yet active',
+            'info'
+          );
+        } else {
+          notify(
+            err instanceof Error ? err.message : lang === 'ar' ? 'تعذر إرسال بلاغ الطوارئ' : 'Could not send SOS',
+            'error'
+          );
+        }
+        return false;
+      } finally {
+        setSosSubmitting(false);
+      }
+    },
+    [courier.id, courierLocation, lang, notify]
+  );
+
+  // OTP Verification for Rescue Transfer / Merchant Return
+  const handleSubmitOtp = useCallback(
+    async (payload: {
+      type: OtpOperationType;
+      trackingNumber: string;
+      otp: string;
+      notes: string;
+    }): Promise<boolean> => {
+      setOtpSubmitting(true);
+      try {
+        const freshPt = await captureFreshGps(courierLocation);
+        await webstackApi.verifyOtpOperation({
+          courier_user_id: courier.id,
+          operation_type: payload.type,
+          tracking_number: payload.trackingNumber,
+          otp_code: payload.otp,
+          notes: payload.notes || undefined,
+          lat: freshPt.lat,
+          lng: freshPt.lng,
+        });
+        if (soundEnabledRef.current) playFeedbackChime();
+        notify(
+          lang === 'ar' ? 'تم تأكيد العملية بكود OTP بنجاح' : 'OTP verification completed',
+          'success'
+        );
+        void loadActiveRoute({ silent: true });
+        void loadTasks({ silent: true, queueIfBusy: true });
+        return true;
+      } catch (err) {
+        if (isEndpointUnavailableError(err)) {
+          notify(
+            lang === 'ar' ? 'خدمة تأكيد OTP قيد التفعيل على الخادم حالياً' : 'OTP endpoint not yet active',
+            'info'
+          );
+        } else {
+          notify(
+            err instanceof Error ? err.message : lang === 'ar' ? 'كود OTP غير صحيح أو تعذر التأكيد' : 'OTP verification failed',
+            'error'
+          );
+        }
+        return false;
+      } finally {
+        setOtpSubmitting(false);
+      }
+    },
+    [courier.id, courierLocation, lang, loadActiveRoute, loadTasks, notify]
+  );
+
+  const handleOpenOutcomeWithMode = useCallback(
+    (shipment: ShipmentTask, initialMode: DeliveryOutcome = 'delivered') => {
+      setOutcomeInitialMode(initialMode);
       setOutcomeTarget(shipment);
     },
     []
@@ -1994,24 +2490,41 @@ export default function App() {
     return extras.length > 0 ? [...tasks, ...extras] : tasks;
   }, [tenantCaps.instantDispatchActive, activeRoute.stops, tasks, pickedUpStopIds]);
 
-  const activeOffer = tenantCaps.instantDispatchActive ? dispatchOffers[0] || null : null;
+  const activeOffer =
+    isSingleMapDelivery || tenantCaps.instantDispatchActive ? dispatchOffers[0] || null : null;
   currentlyShownOfferIdRef.current = activeOffer?.id || null;
 
   const headerTitle = selectedShipment
     ? selectedShipment.category === 'pickup'
       ? t(lang, 'titlePickupBatch')
       : t(lang, 'titleDetails')
-    : activeTab === 'tasks'
-      ? t(lang, 'titleTasks')
-      : activeTab === 'route' && tenantCaps.instantDispatchActive
-        ? isSingleMapDelivery
-          ? t(lang, 'titleDeliveryRoute')
-          : t(lang, 'titleRoute')
-        : activeTab === 'map' && tenantCaps.liveMapEnabled
-          ? t(lang, 'titleMap')
-          : activeTab === 'custody'
-            ? t(lang, 'titleCustody')
-            : t(lang, 'titleProfile');
+    : isSingleMapDelivery
+      ? activeTab === 'route'
+        ? lang === 'ar'
+          ? 'الطلبات'
+          : 'Orders'
+        : activeTab === 'map'
+          ? lang === 'ar'
+            ? 'الخريطة'
+            : 'Map'
+          : activeTab === 'shifts'
+            ? lang === 'ar'
+              ? 'الشفتات'
+              : 'Shifts'
+            : activeTab === 'wallet'
+              ? lang === 'ar'
+                ? 'المحفظة'
+                : 'Wallet'
+              : t(lang, 'titleProfile')
+      : activeTab === 'tasks'
+        ? t(lang, 'titleTasks')
+        : activeTab === 'route' && tenantCaps.instantDispatchActive
+          ? t(lang, 'titleRoute')
+          : activeTab === 'map' && tenantCaps.liveMapEnabled
+            ? t(lang, 'titleMap')
+            : activeTab === 'custody'
+              ? t(lang, 'titleCustody')
+              : t(lang, 'titleProfile');
 
   return (
     <div className="min-h-dvh w-full bg-surface text-on-surface flex flex-col overflow-x-hidden">
@@ -2026,6 +2539,8 @@ export default function App() {
         lang={lang}
         isOnline={isOnline}
         showBack={Boolean(selectedShipment)}
+        showEmergencyBtn={isSingleMapDelivery}
+        onEmergencyClick={() => setEmergencyOpen(true)}
         onBack={() => setSelectedShipment(null)}
         onAvatarClick={() => {
           setSelectedShipment(null);
@@ -2052,9 +2567,68 @@ export default function App() {
               lang={lang}
               loading={detailsLoading}
               liveMapEnabled={tenantCaps.liveMapEnabled}
-              onOpenOutcomeSheet={() => setOutcomeTarget(selectedShipment)}
+              onOpenOutcomeSheet={() => handleOpenOutcomeWithMode(selectedShipment, 'delivered')}
             />
           )
+        ) : isSingleMapDelivery && activeTab === 'route' ? (
+          <DeliveryOrdersScreen
+            route={activeRoute}
+            currencySymbol={activeCurrencySymbol}
+            courierLocation={courierLocation}
+            lang={lang}
+            isOnline={isOnline}
+            loading={activeRouteLoading}
+            refreshCooldown={refreshCooldown}
+            financialRoutingMode={walletState.financialRoutingMode}
+            confirmingPickupStopId={confirmingRoutePickupId}
+            deliveringStopId={deliveringStopId}
+            pickedUpStopIds={pickedUpStopIds}
+            onRefresh={handleRefreshActiveRoute}
+            onOpenOnMap={handleOpenRouteStopOnMap}
+            onOpenMerchantOnMap={handleOpenMerchantOnMap}
+            onConfirmMerchantPickup={handleConfirmMerchantPickup}
+            onQuickFullDelivery={handleQuickFullDelivery}
+            onOpenOutcomeSheet={handleOpenOutcomeWithMode}
+          />
+        ) : isSingleMapDelivery && activeTab === 'map' && tenantCaps.liveMapEnabled ? (
+          <Suspense
+            fallback={
+              <div className="w-full h-[calc(100dvh-60px-68px)] flex items-center justify-center bg-surface text-on-surface-variant text-sm font-bold">
+                {lang === 'ar' ? 'جاري تحميل الخريطة السريعة...' : 'Loading Map...'}
+              </div>
+            }
+          >
+            <DeliveryMapScreen
+              route={activeRoute}
+              courierLocation={courierLocation}
+              currencySymbol={activeCurrencySymbol}
+              lang={lang}
+              focusedStopId={focusedMapTaskId}
+              pickedUpStopIds={pickedUpStopIds}
+              onClearFocusedStop={() => setFocusedMapTaskId(null)}
+              onRefresh={handleRefreshActiveRoute}
+            />
+          </Suspense>
+        ) : isSingleMapDelivery && activeTab === 'shifts' ? (
+          <ShiftsScreen
+            shifts={shiftsState}
+            currencySymbol={activeCurrencySymbol}
+            lang={lang}
+            loading={shiftsLoading}
+            acting={shiftActing}
+            bookingKey={shiftBookingKey}
+            onRefresh={() => void loadShifts()}
+            onBookShift={handleBookShift}
+            onShiftAction={handleShiftAction}
+          />
+        ) : isSingleMapDelivery && activeTab === 'wallet' ? (
+          <WalletScreen
+            wallet={walletState}
+            currencySymbol={activeCurrencySymbol}
+            lang={lang}
+            loading={walletLoading}
+            onRefresh={() => void loadWallet()}
+          />
         ) : activeTab === 'tasks' ? (
           <TasksScreen
             courier={courier}
@@ -2082,25 +2656,6 @@ export default function App() {
             onOpenMerchantReturnOnMap={handleOpenMerchantReturnOnMap}
             onDeliverMerchantReturnBatch={handleDeliverMerchantReturnBatch}
           />
-        ) : activeTab === 'route' && tenantCaps.instantDispatchActive ? (
-          <ActiveRouteScreen
-            route={activeRoute}
-            currencySymbol={activeCurrencySymbol}
-            courierLocation={courierLocation}
-            theme={theme}
-            lang={lang}
-            isOnline={isOnline}
-            loading={activeRouteLoading}
-            refreshCooldown={refreshCooldown}
-            directDeliveryMode={isSingleMapDelivery}
-            confirmingPickupStopId={confirmingRoutePickupId}
-            pickedUpStopIds={pickedUpStopIds}
-            onRefresh={handleRefreshActiveRoute}
-            onOpenOnMap={handleOpenRouteStopOnMap}
-            onOpenMerchantOnMap={handleOpenMerchantOnMap}
-            onConfirmMerchantPickup={handleConfirmMerchantPickup}
-            onUpdateStatus={handleUpdateRouteStopStatus}
-          />
         ) : activeTab === 'map' && tenantCaps.liveMapEnabled ? (
           <SmartMapScreen
             tasks={mapTasks}
@@ -2120,7 +2675,7 @@ export default function App() {
             confirmingHandoffId={confirmingHandoffId}
             onClearFocusedTask={() => setFocusedMapTaskId(null)}
             onOpenShipmentDetails={handleOpenShipmentDetails}
-            onOpenOutcomeDirect={(shipment) => setOutcomeTarget(shipment)}
+            onOpenOutcomeDirect={(shipment) => handleOpenOutcomeWithMode(shipment, 'delivered')}
             onConfirmTransferHandoff={handleConfirmTransferHandoff}
             onNotify={notify}
           />
@@ -2155,32 +2710,56 @@ export default function App() {
           lang={lang}
           pendingCount={pendingTaskCount}
           liveMapEnabled={tenantCaps.liveMapEnabled}
-          dispatchActive={tenantCaps.instantDispatchActive}
+          dispatchActive={isSingleMapDelivery || tenantCaps.instantDispatchActive}
           singleMapMode={isSingleMapDelivery}
           activeRouteCount={activeRoute.remainingStops}
           onChange={(tab) => {
             setSelectedShipment(null);
             setActiveTab(tab);
-            if (tab === 'route' && tenantCaps.instantDispatchActive) {
+            if (tab === 'route' && (isSingleMapDelivery || tenantCaps.instantDispatchActive)) {
               void loadActiveRoute({ silent: activeRoute.stops.length > 0 });
+            }
+            if (tab === 'shifts' && isSingleMapDelivery) {
+              void loadShifts({ silent: shiftsState.templates.length > 0 });
+            }
+            if (tab === 'wallet' && isSingleMapDelivery) {
+              void loadWallet({ silent: walletState.transactions.length > 0 });
             }
           }}
         />
       )}
 
-      {/* Talabat-style Instant Dispatch Offer Popup (ONLY single_map + dispatch_enabled) */}
-      {tenantCaps.instantDispatchActive && (
+      {/* Talabat-style Instant Dispatch Offer Popup (ONLY single_map) */}
+      {(isSingleMapDelivery || tenantCaps.instantDispatchActive) && (
         <DispatchOfferModal
           offer={activeOffer}
           currencySymbol={activeCurrencySymbol}
           lang={lang}
           submittingAction={dispatchRespondingAction}
+          financialRoutingMode={walletState.financialRoutingMode}
           onRespond={handleRespondDispatchOffer}
           onExpire={handleExpireDispatchOffer}
         />
       )}
 
-      {/* Shared Record Delivery Outcome Bottom Sheet (accessible from Shipment Details, Active Route & Smart Map Live Navigation) */}
+      {/* Emergency SOS & Rescue/Return OTP Modal (ONLY single_map) */}
+      {isSingleMapDelivery && (
+        <EmergencyOtpModal
+          open={emergencyOpen}
+          lang={lang}
+          rescueLogs={rescueLogs}
+          rescueUnavailable={rescueUnavailable}
+          logsLoading={rescueLogsLoading}
+          sosSubmitting={sosSubmitting}
+          otpSubmitting={otpSubmitting}
+          onClose={() => setEmergencyOpen(false)}
+          onSendSos={handleSendSos}
+          onSubmitOtp={handleSubmitOtp}
+          onRefreshLogs={() => void loadRescueLogs()}
+        />
+      )}
+
+      {/* Shared Record Delivery Outcome Bottom Sheet */}
       <OutcomeBottomSheet
         open={Boolean(outcomeTarget)}
         shipment={outcomeTarget}
@@ -2188,6 +2767,7 @@ export default function App() {
         courierLocation={courierLocation}
         lang={lang}
         submitting={outcomeSubmitting}
+        initialOutcome={outcomeInitialMode}
         onClose={() => setOutcomeTarget(null)}
         onSubmit={handleOutcomeSubmit}
         onNotify={notify}

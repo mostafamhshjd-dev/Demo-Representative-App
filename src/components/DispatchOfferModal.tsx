@@ -14,8 +14,9 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { DispatchOffer, Language } from '../types/courier';
+import { DispatchOffer, FinancialRoutingMode, Language } from '../types/courier';
 import { formatDistance } from '../utils/geo';
+import { formatMoney } from '../utils/formatMoney';
 import { t } from '../i18n/translations';
 
 interface DispatchOfferModalProps {
@@ -23,6 +24,7 @@ interface DispatchOfferModalProps {
   currencySymbol: string;
   lang: Language;
   submittingAction: 'accept' | 'reject' | null;
+  financialRoutingMode?: FinancialRoutingMode;
   onRespond: (offer: DispatchOffer, action: 'accept' | 'reject') => void;
   onExpire: (offer: DispatchOffer) => void;
 }
@@ -32,6 +34,7 @@ export const DispatchOfferModal: React.FC<DispatchOfferModalProps> = ({
   currencySymbol,
   lang,
   submittingAction,
+  financialRoutingMode,
   onRespond,
   onExpire,
 }) => {
@@ -216,11 +219,21 @@ export const DispatchOfferModal: React.FC<DispatchOfferModalProps> = ({
                   {t(lang, 'dispatchTotalCod')}
                 </p>
                 <p className="font-telemetry text-lg font-extrabold text-primary tabular-nums leading-tight truncate">
-                  {offer.totalCod.toLocaleString()} {displayCurrency}
+                  {formatMoney(offer.totalCod)} {displayCurrency}
                 </p>
               </div>
             </div>
           </div>
+
+          {/* Calm prepaid_only financial routing notice (no confusing financial badges) */}
+          {(offer.financialRoutingMode === 'prepaid_only' ||
+            financialRoutingMode === 'prepaid_only') && (
+            <div className="px-3 py-2 rounded-xl bg-secondary/10 border border-secondary/30 text-secondary text-xs font-semibold text-center leading-relaxed">
+              {lang === 'ar'
+                ? 'تصلك حالياً طلبات مدفوعة مسبقاً لتصفية المديونية'
+                : 'You are currently receiving prepaid orders to settle your balance'}
+            </div>
+          )}
 
           {/* ≤ 10 km cluster gap guarantee badge */}
           <div className="flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-primary/8 border border-primary/25 text-primary text-xs font-bold">
@@ -250,7 +263,7 @@ export const DispatchOfferModal: React.FC<DispatchOfferModalProps> = ({
               ) : (
                 <>
                   <CheckCircle2 className="w-5 h-5" />
-                  <span>{t(lang, 'dispatchAcceptBtn')}</span>
+                  <span>{lang === 'ar' ? 'قبول الطلب' : t(lang, 'dispatchAcceptBtn')}</span>
                 </>
               )}
             </button>
@@ -269,7 +282,9 @@ export const DispatchOfferModal: React.FC<DispatchOfferModalProps> = ({
               <span>
                 {submittingAction === 'reject'
                   ? t(lang, 'dispatchRejecting')
-                  : t(lang, 'dispatchRejectBtn')}
+                  : lang === 'ar'
+                    ? 'تخطّي'
+                    : 'Skip'}
               </span>
             </button>
           </div>

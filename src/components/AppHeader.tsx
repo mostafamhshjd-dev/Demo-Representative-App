@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Building2, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Building2, ChevronLeft, ChevronRight, ShieldAlert } from 'lucide-react';
 import webstackLogo from '../assets/webstack-logo.png';
 import { CourierProfile, Language, TenantBranding } from '../types/courier';
 import { t } from '../i18n/translations';
@@ -13,6 +13,8 @@ interface AppHeaderProps {
   lang: Language;
   isOnline?: boolean;
   showBack?: boolean;
+  showEmergencyBtn?: boolean;
+  onEmergencyClick?: () => void;
   onBack?: () => void;
   onAvatarClick?: () => void;
 }
@@ -26,6 +28,8 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   lang,
   isOnline = true,
   showBack,
+  showEmergencyBtn = false,
+  onEmergencyClick,
   onBack,
   onAvatarClick,
 }) => {
@@ -104,20 +108,32 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <span
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap ${
-              isOnline
-                ? 'bg-primary/15 border-primary/30 text-primary'
-                : 'bg-surface-container-high border-outline-variant/40 text-on-surface-variant'
-            }`}
-          >
+          {showEmergencyBtn && onEmergencyClick ? (
+            <button
+              type="button"
+              onClick={onEmergencyClick}
+              aria-label={lang === 'ar' ? 'طوارئ / نقل' : 'SOS / Transfer'}
+              className="min-h-[34px] px-2.5 rounded-full bg-tertiary/15 hover:bg-tertiary/25 border border-tertiary/40 text-tertiary text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer active:scale-95 transition whitespace-nowrap"
+            >
+              <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+              <span>{lang === 'ar' ? 'طوارئ / نقل' : 'SOS'}</span>
+            </button>
+          ) : (
             <span
-              className={`w-2 h-2 rounded-full shrink-0 ${
-                isOnline ? 'bg-primary' : 'bg-outline'
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap ${
+                isOnline
+                  ? 'bg-primary/15 border-primary/30 text-primary'
+                  : 'bg-surface-container-high border-outline-variant/40 text-on-surface-variant'
               }`}
-            />
-            <span>{isOnline ? t(lang, 'online') : t(lang, 'offline')}</span>
-          </span>
+            >
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  isOnline ? 'bg-primary' : 'bg-outline'
+                }`}
+              />
+              <span>{isOnline ? t(lang, 'online') : t(lang, 'offline')}</span>
+            </span>
+          )}
 
           <button
             type="button"

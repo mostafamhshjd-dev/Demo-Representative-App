@@ -7,6 +7,7 @@ import {
   LocationAccuracyLevel,
   ShipmentTask,
 } from '../types/courier';
+import { normalizeFinancialRoutingMode } from './deliveryAdapters';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyRecord = Record<string, any>;
@@ -313,6 +314,12 @@ export function normalizeDispatchOffersResponse(raw: unknown): DispatchOffer[] {
       expiresAtMs,
       ttlSeconds,
       currencySymbol: pickStr(o.currency_symbol, o.currency, root.currency_symbol) || undefined,
+      financialRoutingMode:
+        o.financial_routing_mode ?? o.routing_mode ?? root.financial_routing_mode
+          ? normalizeFinancialRoutingMode(
+              o.financial_routing_mode ?? o.routing_mode ?? root.financial_routing_mode
+            )
+          : undefined,
       shipmentIds,
       orders,
     });
@@ -634,6 +641,16 @@ export function normalizeActiveRouteResponse(raw: unknown): ActiveRouteSummary {
       notes,
     };
 
+    const parseMs = (val: unknown): number | null => {
+      if (val === null || val === undefined || val === '') return null;
+      if (typeof val === 'number' && Number.isFinite(val)) return val < 1e12 ? val * 1000 : val;
+      if (typeof val === 'string') {
+        const dt = Date.parse(val.trim().replace(' ', 'T'));
+        return Number.isNaN(dt) ? null : dt;
+      }
+      return null;
+    };
+
     stops.push({
       id,
       shipmentId,
@@ -649,6 +666,11 @@ export function normalizeActiveRouteResponse(raw: unknown): ActiveRouteSummary {
       merchantLng,
       merchantDistanceKm,
       isPickedUpFromMerchant,
+      acceptedAtMs: parseMs(s.accepted_at ?? s.assigned_at ?? shipmentObj.assigned_at),
+      arrivedMerchantAtMs: parseMs(s.arrived_merchant_at ?? s.merchant_arrived_at ?? s.waiting_started_at),
+      paidOutOfPocketAmount: toFiniteNumber(s.paid_out_of_pocket_amount ?? shipmentObj.paid_out_of_pocket_amount) ?? undefined,
+      createdAt: pickStr(s.created_at, s.assigned_at, shipmentObj.created_at) || undefined,
+      completedAt: pickStr(s.completed_at, s.delivered_at, shipmentObj.delivered_at) || undefined,
       address,
       district,
       itemsSummary,
@@ -687,6 +709,12 @@ export function normalizeActiveRouteResponse(raw: unknown): ActiveRouteSummary {
     totalDistanceKm: toFiniteNumber(routeObj.total_distance_km ?? data.total_distance_km),
     totalCod,
     currencySymbol,
+    financialRoutingMode:
+      routeObj.financial_routing_mode ?? data.financial_routing_mode ?? root.financial_routing_mode
+        ? normalizeFinancialRoutingMode(
+            routeObj.financial_routing_mode ?? data.financial_routing_mode ?? root.financial_routing_mode
+          )
+        : undefined,
     stops,
   };
 }

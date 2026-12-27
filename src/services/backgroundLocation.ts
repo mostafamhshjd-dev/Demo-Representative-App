@@ -19,17 +19,95 @@ export interface SilentLocationHandle {
   stop: () => void;
 }
 
+export interface SilentLocationOptions {
+  intervalMs?: number;
+  minDistanceMeters?: number;
+  enabled?: boolean;
+  courierUserId?: string;
+}
+
+/**
+ * Capture a fresh high-accuracy GPS coordinate quickly, falling back cleanly if unavailable.
+ */
+export async function captureFreshGps(fallback?: GeoPoint): Promise<GeoPoint> {
+  if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+    return fallback || { lat: 30.0444, lng: 31.2357, timestamp: Date.now() };
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (pt: GeoPoint) => {
+      if (settled) return;
+      settled = true;
+      resolve(pt);
+    };
+    const timer = window.setTimeout(() => {
+      finish(fallback || { lat: 30.0444, lng: 31.2357, timestamp: Date.now() });
+    }, 3500);
+    try {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          window.clearTimeout(timer);
+          finish({
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            accuracy: pos.coords.accuracy,
+            heading: pos.coords.heading,
+            speed: pos.coords.speed,
+            timestamp: pos.timestamp || Date.now(),
+          });
+        },
+        () => {
+          window.clearTimeout(timer);
+          finish(fallback || { lat: 30.0444, lng: 31.2357, timestamp: Date.now() });
+        },
+        { enableHighAccuracy: true, maximumAge: 10_000, timeout: 3200 }
+      );
+    } catch {
+      window.clearTimeout(timer);
+      finish(fallback || { lat: 30.0444, lng: 31.2357, timestamp: Date.now() });
+    }
+  });
+}
+
+/**
+ * Immediately send a GPS fix to /courier/location.php (e.g., on shift start or shift end).
+ */
+export async function pushImmediateLocation(
+  pt: GeoPoint,
+  meta?: { reason?: string; courierUserId?: string }
+): Promise<void> {
+  try {
+    await webstackApi.sendLocation({
+      lat: pt.lat,
+      lng: pt.lng,
+      accuracy: pt.accuracy,
+      heading: pt.heading,
+      speed: pt.speed,
+      reason: meta?.reason,
+      courier_user_id: meta?.courierUserId,
+      timestamp: new Date(pt.timestamp || Date.now()).toISOString(),
+    });
+  } catch {
+    // Do not block shift end / action if location endpoint has a transient failure
+  }
+}
+
 /**
  * Starts continuous silent location reporting to /courier/location.php.
- * - On native Android (Capacitor): registers @capacitor-community/background-geolocation
- *   with a standard operational foreground notification so updates continue when minimized
- *   or closed.
- * - On Web / PWA fallback: uses browser geolocation watchPosition + 30s heartbeat.
- * Sends coordinates silently every 30s OR whenever courier moves >= 50 meters.
+ * - On native Android (Capacitor): registers @capacitor-community/background-geolocation.
+ * - On Web / PWA fallback: uses browser geolocation watchPosition + periodic heartbeat.
+ * Default interval is 30s / 50m (preserving single/multi untouched).
+ * single_map active shifts can override intervalMs to 9000 (8-10s).
  */
 export function startSilentLocationService(
-  onPosition: (point: GeoPoint) => void
+  onPosition: (point: GeoPoint) => void,
+  options?: SilentLocationOptions
 ): SilentLocationHandle {
+  const intervalMs = options?.intervalMs ?? MIN_INTERVAL_MS;
+  const distanceMeters = options?.minDistanceMeters ?? MIN_DISTANCE_METERS;
+  const uploadEnabled = options?.enabled !== false;
+  const courierUserId = options?.courierUserId;
+
   let disposed = false;
   let nativeWatcherId: string | null = null;
   let webWatchId: number | null = null;
@@ -41,14 +119,14 @@ export function startSilentLocationService(
   let locationInFlight = false;
 
   const pushToServerIfDue = (pt: GeoPoint, force = false) => {
-    if (disposed || locationInFlight) return;
+    if (!uploadEnabled || disposed || locationInFlight) return;
     const now = Date.now();
     const elapsedMs = now - lastSentAt;
     const movedMeters = lastSentPoint
       ? calculateHaversineKm(lastSentPoint.lat, lastSentPoint.lng, pt.lat, pt.lng) * 1000
       : Infinity;
 
-    if (!force && lastSentAt > 0 && elapsedMs < MIN_INTERVAL_MS && movedMeters < MIN_DISTANCE_METERS) {
+    if (!force && lastSentAt > 0 && elapsedMs < intervalMs && movedMeters < distanceMeters) {
       return;
     }
 
@@ -63,6 +141,7 @@ export function startSilentLocationService(
         accuracy: pt.accuracy,
         heading: pt.heading,
         speed: pt.speed,
+        courier_user_id: courierUserId,
         timestamp: new Date(pt.timestamp || now).toISOString(),
       })
       .catch(() => {
@@ -196,7 +275,7 @@ export function startSilentLocationService(
   const startHeartbeat = () => {
     if (disposed || heartbeatTimer !== null) return;
     if (!isNative && typeof document !== 'undefined' && document.hidden) return;
-    heartbeatTimer = window.setInterval(runHeartbeatTick, MIN_INTERVAL_MS);
+    heartbeatTimer = window.setInterval(runHeartbeatTick, intervalMs);
   };
 
   const stopHeartbeat = () => {
