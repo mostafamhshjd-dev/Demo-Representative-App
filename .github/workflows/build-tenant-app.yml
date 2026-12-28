@@ -293,7 +293,7 @@ jobs:
               echo "Release signing keystore decoded successfully."
             fi
           else
-            echo "::warning::Missing Android signing secret(s):${MISSING}. Continuing build as UNSIGNED test AAB/APK artifacts (not uploadable to Google Play until signed)."
+            echo "::warning::Missing Android signing secret(s):${MISSING}. Building installable DEBUG-signed APK (assembleDebug) + bundleRelease AAB (not uploadable to Google Play until signed with release keystore)."
             echo "signed=false" >> "$GITHUB_OUTPUT"
             echo "keystore_path=" >> "$GITHUB_OUTPUT"
           fi
@@ -320,30 +320,102 @@ jobs:
           echo "Checking app_name in android/app/src/main/res/values/strings.xml:"
           cat android/app/src/main/res/values/strings.xml
 
-      - name: Build Android Release AAB & APK
+      - name: Build Android AAB & Installable APK
         working-directory: android
+        env:
+          SIGNED: ${{ steps.signing.outputs.signed }}
         run: |
           chmod +x gradlew
-          ./gradlew bundleRelease assembleRelease
+          if [ "$SIGNED" = "true" ]; then
+            echo "Signing secrets detected — building signed Release AAB & APK..."
+            ./gradlew bundleRelease assembleRelease
+          else
+            echo "No signing secrets — building Release AAB + Debug-signed installable APK (assembleDebug)..."
+            ./gradlew bundleRelease assembleDebug
+          fi
 
-      - name: Collect AAB & APK Artifacts
+      - name: Collect AAB & Signed/Debug APK Artifacts
         env:
           TENANT_SLUG: ${{ steps.config.outputs.tenant_slug }}
+          SIGNED: ${{ steps.signing.outputs.signed }}
+          ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           mkdir -p release-artifacts
-          AAB_SRC=$(find android/app/build/outputs/bundle/release -maxdepth 2 -name '*.aab' | head -n 1)
-          APK_SRC=$(find android/app/build/outputs/apk/release -maxdepth 2 -name '*.apk' | head -n 1)
-          test -n "$AAB_SRC" && test -f "$AAB_SRC"
-          test -n "$APK_SRC" && test -f "$APK_SRC"
 
+          AAB_SRC=$(find android/app/build/outputs/bundle/release -maxdepth 2 -name '*.aab' | head -n 1 || true)
+          test -n "$AAB_SRC" && test -f "$AAB_SRC"
           cp "$AAB_SRC" release-artifacts/courier-app.aab
-          cp "$APK_SRC" release-artifacts/courier-app.apk
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+
+          if [ "$SIGNED" = "true" ]; then
+            SIGNED_APK_SRC=$(find android/app/build/outputs/apk/release -maxdepth 2 -name '*.apk' ! -name '*unsigned*.apk' | head -n 1 || true)
+            if [ -n "$SIGNED_APK_SRC" ] && [ -f "$SIGNED_APK_SRC" ]; then
+              echo "Using Gradle-signed release APK: $SIGNED_APK_SRC"
+              cp "$SIGNED_APK_SRC" release-artifacts/courier-app.apk
+            else
+              UNSIGNED_APK_SRC=$(find android/app/build/outputs/apk/release -maxdepth 2 -name '*unsigned*.apk' | head -n 1 || true)
+              if [ -z "$UNSIGNED_APK_SRC" ] || [ ! -f "$UNSIGNED_APK_SRC" ]; then
+                echo "::error::No release APK found under android/app/build/outputs/apk/release."
+                exit 1
+              fi
+              echo "Release APK is unsigned; signing via zipalign + apksigner..."
+              ZIPALIGN=$(find "${SDK_ROOT}/build-tools" -maxdepth 2 -name 'zipalign' -type f | sort -V | tail -n 1 || true)
+              APKSIGNER=$(find "${SDK_ROOT}/build-tools" -maxdepth 2 -name 'apksigner' -type f | sort -V | tail -n 1 || true)
+              if [ -z "$ZIPALIGN" ] || [ -z "$APKSIGNER" ]; then
+                echo "::error::zipalign or apksigner not found under ${SDK_ROOT}/build-tools."
+                exit 1
+              fi
+              ALIGNED_APK="${RUNNER_TEMP}/courier-app-aligned.apk"
+              "$ZIPALIGN" -p -f 4 "$UNSIGNED_APK_SRC" "$ALIGNED_APK"
+              "$APKSIGNER" sign \
+                --ks "$ANDROID_KEYSTORE_PATH" \
+                --ks-key-alias "$ANDROID_KEY_ALIAS" \
+                --ks-pass "env:ANDROID_KEYSTORE_PASSWORD" \
+                --key-pass "env:ANDROID_KEY_PASSWORD" \
+                --v1-signing-enabled true \
+                --v2-signing-enabled true \
+                --v3-signing-enabled true \
+                --out release-artifacts/courier-app.apk \
+                "$ALIGNED_APK"
+              rm -f "$ALIGNED_APK"
+            fi
+          else
+            DEBUG_APK_SRC=$(find android/app/build/outputs/apk/debug -maxdepth 2 -name '*.apk' ! -name '*unsigned*.apk' | head -n 1 || true)
+            if [ -z "$DEBUG_APK_SRC" ] || [ ! -f "$DEBUG_APK_SRC" ]; then
+              echo "::error::Expected debug-signed APK under android/app/build/outputs/apk/debug, but none was found. Refusing to copy an unsigned release APK."
+              exit 1
+            fi
+            echo "Using debug-signed APK: $DEBUG_APK_SRC"
+            cp "$DEBUG_APK_SRC" release-artifacts/courier-app.apk
+          fi
 
           if [ -n "$TENANT_SLUG" ] && [ -f "assets/playstore-icon-512-${TENANT_SLUG}.png" ]; then
             cp "assets/playstore-icon-512-${TENANT_SLUG}.png" release-artifacts/playstore-512x512.png
           fi
 
           ls -lh release-artifacts/
+
+      - name: Verify APK Signature (apksigner verify --verbose)
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          APKSIGNER=$(find "${SDK_ROOT}/build-tools" -maxdepth 2 -name 'apksigner' -type f | sort -V | tail -n 1 || true)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found under ${SDK_ROOT}/build-tools."
+            exit 1
+          fi
+          if [ ! -f release-artifacts/courier-app.apk ]; then
+            echo "::error::release-artifacts/courier-app.apk not found for signature verification."
+            exit 1
+          fi
+          echo "Verifying APK signature using: $APKSIGNER"
+          "$APKSIGNER" verify --verbose release-artifacts/courier-app.apk
+          echo "APK signature verification PASSED."
 
       - name: Upload GitHub Actions Artifacts (courier-app.aab & courier-app.apk)
         uses: actions/upload-artifact@v4
