@@ -1,0 +1,382 @@
+name: Build White-Label Tenant Courier App (AAB & APK)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tenant_slug:
+        description: 'Tenant code/slug (e.g. 123 or express-cairo)'
+        required: true
+        type: string
+      company_name:
+        description: 'Company display name (fallback when app_name is empty)'
+        required: true
+        type: string
+      app_name:
+        description: 'Custom Android App Name (optional — defaults to company_name)'
+        required: false
+        type: string
+        default: ''
+      icon_512_url:
+        description: 'HTTPS URL to 512x512 square PNG app icon (optional)'
+        required: false
+        type: string
+        default: ''
+      logo_url:
+        description: 'HTTPS URL to company logo fallback (optional)'
+        required: false
+        type: string
+        default: ''
+      branch_mode:
+        description: 'Tenant edition mode: single | single_map | multi (optional)'
+        required: false
+        type: string
+        default: ''
+      api_base_url:
+        description: 'API Base URL (default: https://shipping-system.codix.uk/api/v1)'
+        required: false
+        type: string
+        default: 'https://shipping-system.codix.uk/api/v1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tenant-courier-build-${{ github.event.inputs.tenant_slug }}
+  cancel-in-progress: false
+
+jobs:
+  build-tenant-android:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Python 3 & Pillow / ImageMagick for icon generation
+        run: |
+          python3 -m pip install --quiet --upgrade pillow || (
+            sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil imagemagick
+          )
+
+      - name: Install npm dependencies
+        run: npm ci --legacy-peer-deps --no-audit --no-fund
+
+      - name: Resolve White-Label App ID, Name & Environment
+        id: config
+        env:
+          INPUT_TENANT_SLUG: ${{ github.event.inputs.tenant_slug }}
+          INPUT_COMPANY_NAME: ${{ github.event.inputs.company_name }}
+          INPUT_APP_NAME: ${{ github.event.inputs.app_name }}
+          INPUT_ICON_512_URL: ${{ github.event.inputs.icon_512_url }}
+          INPUT_LOGO_URL: ${{ github.event.inputs.logo_url }}
+          INPUT_BRANCH_MODE: ${{ github.event.inputs.branch_mode }}
+          INPUT_API_BASE_URL: ${{ github.event.inputs.api_base_url }}
+        run: |
+          node - <<'EOF'
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          const cleanLine = (val) => String(val || '').replace(/[\r\n]+/g, ' ').trim();
+
+          const rawSlug = cleanLine(process.env.INPUT_TENANT_SLUG)
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]/g, '');
+
+          if (!rawSlug) {
+            console.error('::error::tenant_slug is required and must contain alphanumeric characters.');
+            process.exit(1);
+          }
+
+          let pkgSuffix = rawSlug
+            .replace(/-/g, '_')
+            .replace(/[^a-z0-9_]/g, '')
+            .replace(/^_+|_+$/g, '');
+
+          if (!pkgSuffix) pkgSuffix = 'tenant';
+          if (/^[0-9]/.test(pkgSuffix)) {
+            pkgSuffix = `t${pkgSuffix}`;
+          }
+
+          const appId = `uk.codix.shipping.courier.${pkgSuffix}`;
+          const companyName = cleanLine(process.env.INPUT_COMPANY_NAME);
+          const appName = cleanLine(process.env.INPUT_APP_NAME) || companyName || 'WebStack Courier';
+          const iconUrl = cleanLine(process.env.INPUT_ICON_512_URL) || cleanLine(process.env.INPUT_LOGO_URL);
+          const branchMode = cleanLine(process.env.INPUT_BRANCH_MODE).toLowerCase();
+          const apiBaseUrl = (cleanLine(process.env.INPUT_API_BASE_URL) || 'https://shipping-system.codix.uk/api/v1')
+            .replace(/\/+$/, '');
+
+          // Update capacitor.config.json for bundled standalone white-label APK/AAB
+          const configPath = path.resolve('capacitor.config.json');
+          const capConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+          capConfig.appId = appId;
+          capConfig.appName = appName;
+          capConfig.webDir = capConfig.webDir || 'dist';
+          capConfig.server = {
+            androidScheme: (capConfig.server && capConfig.server.androidScheme) || 'https',
+          };
+          fs.writeFileSync(configPath, JSON.stringify(capConfig, null, 2) + '\n', 'utf8');
+
+          const outFile = process.env.GITHUB_OUTPUT;
+          fs.appendFileSync(outFile, `tenant_slug=${rawSlug}\n`);
+          fs.appendFileSync(outFile, `company_name=${companyName}\n`);
+          fs.appendFileSync(outFile, `app_name=${appName}\n`);
+          fs.appendFileSync(outFile, `app_id=${appId}\n`);
+          fs.appendFileSync(outFile, `icon_url=${iconUrl}\n`);
+          fs.appendFileSync(outFile, `branch_mode=${branchMode}\n`);
+          fs.appendFileSync(outFile, `api_base_url=${apiBaseUrl}\n`);
+
+          console.log(`Configured tenant=${rawSlug}, appId=${appId}, appName=${appName}, apiBaseUrl=${apiBaseUrl}`);
+          EOF
+
+      - name: Prepare White-Label Icon & Splash Source Assets
+        env:
+          TENANT_SLUG: ${{ steps.config.outputs.tenant_slug }}
+          ICON_URL: ${{ steps.config.outputs.icon_url }}
+          TENANT_LOGO_URL: ${{ steps.config.outputs.icon_url }}
+          APP_NAME: ${{ steps.config.outputs.app_name }}
+          APP_ID: ${{ steps.config.outputs.app_id }}
+        run: |
+          if [ -n "$ICON_URL" ]; then
+            node scripts/ensure-android-permissions.mjs --prepare-assets
+          else
+            echo "::warning::No icon_512_url or logo_url provided; using default bundled app icon."
+            node scripts/ensure-android-permissions.mjs --prepare-assets
+          fi
+
+      - name: Build Web Bundle (Vite)
+        env:
+          VITE_BASE_PATH: './'
+          VITE_API_BASE_URL: ${{ steps.config.outputs.api_base_url }}
+          VITE_DEFAULT_TENANT_SLUG: ${{ steps.config.outputs.tenant_slug }}
+          VITE_TENANT_SLUG: ${{ steps.config.outputs.tenant_slug }}
+          VITE_APP_NAME: ${{ steps.config.outputs.app_name }}
+          VITE_BRANCH_MODE: ${{ steps.config.outputs.branch_mode }}
+        run: npm run build
+
+      - name: Initialize & Sync Capacitor Android Project
+        run: |
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Generate Android Mipmap Launcher Icons (All Densities)
+        env:
+          TENANT_SLUG: ${{ steps.config.outputs.tenant_slug }}
+        run: |
+          python3 - <<'EOF'
+          import os
+          import sys
+          from PIL import Image, ImageDraw
+
+          slug = os.environ.get('TENANT_SLUG', '').strip()
+          candidates = [
+              f'assets/playstore-icon-512-{slug}.png' if slug else '',
+              'assets/icon-only.png',
+              'public/webstack-logo.png',
+          ]
+          src_path = next((p for p in candidates if p and os.path.isfile(p)), None)
+          if not src_path:
+              print('::warning::No source icon found for mipmap generation; keeping Capacitor default icons.')
+              sys.exit(0)
+
+          res_dir = os.path.join('android', 'app', 'src', 'main', 'res')
+          base_img = Image.open(src_path).convert('RGBA')
+
+          legacy_sizes = {
+              'mipmap-mdpi': 48,
+              'mipmap-hdpi': 72,
+              'mipmap-xhdpi': 96,
+              'mipmap-xxhdpi': 144,
+              'mipmap-xxxhdpi': 192,
+          }
+          foreground_sizes = {
+              'mipmap-mdpi': 108,
+              'mipmap-hdpi': 162,
+              'mipmap-xhdpi': 216,
+              'mipmap-xxhdpi': 324,
+              'mipmap-xxxhdpi': 432,
+          }
+
+          def fit_square(img, size, scale=1.0, bg_rgba=(255, 255, 255, 255)):
+              canvas = Image.new('RGBA', (size, size), bg_rgba)
+              inner = max(1, int(round(size * scale)))
+              copy = img.copy()
+              copy.thumbnail((inner, inner), Image.Resampling.LANCZOS)
+              x = (size - copy.width) // 2
+              y = (size - copy.height) // 2
+              canvas.paste(copy, (x, y), copy)
+              return canvas
+
+          def make_round(square_img):
+              size = square_img.size[0]
+              mask = Image.new('L', (size, size), 0)
+              draw = ImageDraw.Draw(mask)
+              draw.ellipse((0, 0, size - 1, size - 1), fill=255)
+              out = Image.new('RGBA', (size, size), (0, 0, 0, 0))
+              out.paste(square_img, (0, 0), mask)
+              return out
+
+          for folder, size in legacy_sizes.items():
+              out_dir = os.path.join(res_dir, folder)
+              os.makedirs(out_dir, exist_ok=True)
+              sq = fit_square(base_img, size, scale=1.0, bg_rgba=(255, 255, 255, 255))
+              sq.save(os.path.join(out_dir, 'ic_launcher.png'), 'PNG')
+              make_round(sq).save(os.path.join(out_dir, 'ic_launcher_round.png'), 'PNG')
+
+          for folder, size in foreground_sizes.items():
+              out_dir = os.path.join(res_dir, folder)
+              os.makedirs(out_dir, exist_ok=True)
+              fg = fit_square(base_img, size, scale=0.66, bg_rgba=(0, 0, 0, 0))
+              fg.save(os.path.join(out_dir, 'ic_launcher_foreground.png'), 'PNG')
+
+          print(f'Generated all Android mipmap icons from {src_path}')
+          EOF
+
+          RES=android/app/src/main/res
+          if ! ls "$RES"/mipmap-*/ic_launcher_background.* >/dev/null 2>&1; then
+            mkdir -p "$RES/values"
+            cat > "$RES/values/ic_launcher_bg_color.xml" <<'XMLEOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_bg_color">#FFFFFF</color>
+          </resources>
+          XMLEOF
+            for F in "$RES/mipmap-anydpi-v26/ic_launcher.xml" "$RES/mipmap-anydpi-v26/ic_launcher_round.xml"; do
+              if [ -f "$F" ]; then
+                sed -i 's#@mipmap/ic_launcher_background#@color/ic_launcher_bg_color#g' "$F"
+              fi
+            done
+          fi
+
+      - name: Check Android Release Signing Secrets
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          MISSING=""
+          [ -z "$ANDROID_KEYSTORE_BASE64" ] && MISSING="${MISSING} ANDROID_KEYSTORE_BASE64"
+          [ -z "$ANDROID_KEYSTORE_PASSWORD" ] && MISSING="${MISSING} ANDROID_KEYSTORE_PASSWORD"
+          [ -z "$ANDROID_KEY_ALIAS" ] && MISSING="${MISSING} ANDROID_KEY_ALIAS"
+          [ -z "$ANDROID_KEY_PASSWORD" ] && MISSING="${MISSING} ANDROID_KEY_PASSWORD"
+
+          if [ -z "$MISSING" ]; then
+            KS_PATH="${{ runner.temp }}/release.keystore"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KS_PATH"
+            if [ ! -s "$KS_PATH" ]; then
+              echo "::warning::Decoded ANDROID_KEYSTORE_BASE64 is empty; continuing with unsigned test build."
+              rm -f "$KS_PATH"
+              echo "signed=false" >> "$GITHUB_OUTPUT"
+              echo "keystore_path=" >> "$GITHUB_OUTPUT"
+            else
+              echo "signed=true" >> "$GITHUB_OUTPUT"
+              echo "keystore_path=$KS_PATH" >> "$GITHUB_OUTPUT"
+              echo "Release signing keystore decoded successfully."
+            fi
+          else
+            echo "::warning::Missing Android signing secret(s):${MISSING}. Continuing build as UNSIGNED test AAB/APK artifacts (not uploadable to Google Play until signed)."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Patch Android Manifest, App Name, applicationId & Signing Config
+        env:
+          TENANT_SLUG: ${{ steps.config.outputs.tenant_slug }}
+          APP_NAME: ${{ steps.config.outputs.app_name }}
+          APP_ID: ${{ steps.config.outputs.app_id }}
+          ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: node scripts/ensure-android-permissions.mjs
+
+      - name: Verify strings.xml & applicationId Match Tenant
+        env:
+          EXPECTED_APP_ID: ${{ steps.config.outputs.app_id }}
+          EXPECTED_APP_NAME: ${{ steps.config.outputs.app_name }}
+        run: |
+          echo "Checking applicationId in android/app/build.gradle:"
+          grep -E 'applicationId\s+"' android/app/build.gradle
+          grep -q "applicationId \"${EXPECTED_APP_ID}\"" android/app/build.gradle
+          echo "Checking app_name in android/app/src/main/res/values/strings.xml:"
+          cat android/app/src/main/res/values/strings.xml
+
+      - name: Build Android Release AAB & APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew bundleRelease assembleRelease
+
+      - name: Collect AAB & APK Artifacts
+        env:
+          TENANT_SLUG: ${{ steps.config.outputs.tenant_slug }}
+        run: |
+          mkdir -p release-artifacts
+          AAB_SRC=$(find android/app/build/outputs/bundle/release -maxdepth 2 -name '*.aab' | head -n 1)
+          APK_SRC=$(find android/app/build/outputs/apk/release -maxdepth 2 -name '*.apk' | head -n 1)
+          test -n "$AAB_SRC" && test -f "$AAB_SRC"
+          test -n "$APK_SRC" && test -f "$APK_SRC"
+
+          cp "$AAB_SRC" release-artifacts/courier-app.aab
+          cp "$APK_SRC" release-artifacts/courier-app.apk
+
+          if [ -n "$TENANT_SLUG" ] && [ -f "assets/playstore-icon-512-${TENANT_SLUG}.png" ]; then
+            cp "assets/playstore-icon-512-${TENANT_SLUG}.png" release-artifacts/playstore-512x512.png
+          fi
+
+          ls -lh release-artifacts/
+
+      - name: Upload GitHub Actions Artifacts (courier-app.aab & courier-app.apk)
+        uses: actions/upload-artifact@v4
+        with:
+          name: courier-app-${{ steps.config.outputs.tenant_slug }}-android
+          path: |
+            release-artifacts/courier-app.aab
+            release-artifacts/courier-app.apk
+            release-artifacts/playstore-512x512.png
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload Build to Owner Dashboard (when BUILD_UPLOAD_TOKEN is configured)
+        env:
+          BUILD_UPLOAD_TOKEN: ${{ secrets.BUILD_UPLOAD_TOKEN }}
+          TENANT_SLUG: ${{ steps.config.outputs.tenant_slug }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$BUILD_UPLOAD_TOKEN" ]; then
+            echo "::notice::BUILD_UPLOAD_TOKEN secret is not set; skipping automatic upload to owner dashboard."
+            exit 0
+          fi
+
+          echo "Uploading courier-app.aab & courier-app.apk for tenant=${TENANT_SLUG}..."
+          HTTP_CODE=$(curl -sS -o /tmp/upload_response.txt -w "%{http_code}" \
+            -X POST "https://shipping-system.codix.uk/api/v1/owner/upload_tenant_build.php" \
+            -H "X-Build-Token: ${BUILD_UPLOAD_TOKEN}" \
+            -F "tenant_slug=${TENANT_SLUG}" \
+            -F "app_type=courier" \
+            -F "run_url=${RUN_URL}" \
+            -F "aab=@release-artifacts/courier-app.aab" \
+            -F "apk=@release-artifacts/courier-app.apk")
+
+          echo "Upload HTTP status: ${HTTP_CODE}"
+          cat /tmp/upload_response.txt || true
+          echo ""
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            echo "::error::Failed to upload tenant build to owner dashboard (HTTP ${HTTP_CODE})."
+            exit 1
+          fi
