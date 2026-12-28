@@ -9,6 +9,7 @@ import {
   getStoredTenantBranding,
   getTenantManifestUrl,
   initTenantFromUrl,
+  resolveApiAssetUrl,
   resolveTenantCapabilities,
   sanitizeTenantSlug,
   saveAuthSession,
@@ -522,9 +523,60 @@ export default function App() {
     void lookupTenantBranding(tenantSlug);
   }, [tenantSlug, lookupTenantBranding]);
 
-  // Dynamically sync document.title, favicon, apple-touch-icon & verified manifest URL for White-Label PWA
+  // Dynamically sync document.title, favicon, apple-touch-icon & manifest URL for White-Label PWA
   useEffect(() => {
     let cancelled = false;
+
+    const applyHeadIcons = (href: string, clearWhenEmpty: boolean) => {
+      if (typeof document === 'undefined') return;
+      const iconLinks = document.querySelectorAll('link[rel="icon"]');
+      const appleLinks = document.querySelectorAll('link[rel="apple-touch-icon"]');
+      if (href) {
+        iconLinks.forEach((el) => el.setAttribute('href', href));
+        appleLinks.forEach((el) => el.setAttribute('href', href));
+      } else if (clearWhenEmpty) {
+        iconLinks.forEach((el) => el.removeAttribute('href'));
+        appleLinks.forEach((el) => el.removeAttribute('href'));
+      }
+    };
+
+    const applyHeadTitle = (title: string) => {
+      if (typeof document === 'undefined' || !title) return;
+      document.title = title;
+      const ogTitle = document.querySelector('meta[property="og:title"]');
+      if (ogTitle) ogTitle.setAttribute('content', title);
+      const appleTitle = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+      if (appleTitle) appleTitle.setAttribute('content', title);
+    };
+
+    const pickManifestCourierIcon = (manifest: Record<string, unknown>): string => {
+      const icons = manifest.icons;
+      if (!Array.isArray(icons)) return '';
+      const resolveSrc = (item: unknown): string => {
+        if (!item || typeof item !== 'object') return '';
+        const src = String((item as Record<string, unknown>).src ?? '').trim();
+        return src ? resolveApiAssetUrl(src) : '';
+      };
+      const courier512 = icons.find((it) => {
+        if (!it || typeof it !== 'object') return false;
+        const src = String((it as Record<string, unknown>).src ?? '').toLowerCase();
+        return src.includes('courier-icon-512') || src.includes('courier_icon_512');
+      });
+      if (courier512) return resolveSrc(courier512);
+      const icon512 = icons.find((it) => {
+        if (!it || typeof it !== 'object') return false;
+        const sizes = String((it as Record<string, unknown>).sizes ?? '').toLowerCase();
+        return sizes.includes('512');
+      });
+      if (icon512) return resolveSrc(icon512);
+      const icon192 = icons.find((it) => {
+        if (!it || typeof it !== 'object') return false;
+        const sizes = String((it as Record<string, unknown>).sizes ?? '').toLowerCase();
+        return sizes.includes('192') || sizes.includes('180');
+      });
+      if (icon192) return resolveSrc(icon192);
+      return resolveSrc(icons[0]);
+    };
 
     try {
       const cleanSlug = sanitizeTenantSlug(tenantSlug);
@@ -533,26 +585,17 @@ export default function App() {
         (lang === 'ar' ? tenantBranding?.nameAr : tenantBranding?.nameEn) ||
         tenantBranding?.name ||
         '';
-      const brandName = resolvedBrandName || (hasTenant ? (lang === 'ar' ? 'جاري التحميل...' : 'Loading...') : 'WebStack Courier');
-      const iconHref = tenantBranding?.logoUrl || (hasTenant ? '' : './webstack-logo.png');
+      const brandName =
+        resolvedBrandName ||
+        (hasTenant ? (lang === 'ar' ? 'جاري التحميل...' : 'Loading...') : 'WebStack Courier');
+      const courierIconHref =
+        tenantBranding?.courierIconUrl ||
+        tenantBranding?.logoUrl ||
+        (hasTenant ? '' : './webstack-logo.png');
 
       if (typeof document !== 'undefined') {
-        document.title = brandName;
-
-        const ogTitle = document.querySelector('meta[property="og:title"]');
-        if (ogTitle) ogTitle.setAttribute('content', brandName);
-
-        const appleTitle = document.querySelector('meta[name="apple-mobile-web-app-title"]');
-        if (appleTitle) appleTitle.setAttribute('content', brandName);
-
-        if (iconHref) {
-          const iconLink = document.querySelector('link[rel="icon"]');
-          if (iconLink) iconLink.setAttribute('href', iconHref);
-
-          document.querySelectorAll('link[rel="apple-touch-icon"]').forEach((el) => {
-            el.setAttribute('href', iconHref);
-          });
-        }
+        applyHeadTitle(brandName);
+        applyHeadIcons(courierIconHref, hasTenant);
 
         let manifestLink = document.querySelector('link[rel="manifest"]');
         if (!manifestLink && document.head) {
@@ -567,58 +610,53 @@ export default function App() {
         }
 
         const targetManifestUrl = getTenantManifestUrl(cleanSlug);
+        manifestLink?.setAttribute('href', targetManifestUrl);
 
-        const verifyAndApplyManifest = async () => {
-          try {
-            if (typeof fetch !== 'function') {
-              manifestLink?.setAttribute('href', './manifest.json');
-              return;
-            }
-            const res = await fetch(targetManifestUrl, {
-              credentials: 'include',
-              cache: 'no-store',
-              headers: {
-                Accept: 'application/json, application/manifest+json',
-                'X-Tenant-Slug': cleanSlug,
-              },
-            });
-            if (cancelled || !res.ok) {
-              if (!cancelled) manifestLink?.setAttribute('href', './manifest.json');
-              return;
-            }
-
-            const contentType = (res.headers.get('content-type') || '').toLowerCase();
-            const rawText = await res.text();
-            const trimmed = rawText.trim();
-            if (
-              !contentType.includes('json') ||
-              !trimmed ||
-              trimmed.startsWith('<')
-            ) {
-              if (!cancelled) manifestLink?.setAttribute('href', './manifest.json');
-              return;
-            }
-
-            const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-              if (!cancelled) manifestLink?.setAttribute('href', './manifest.json');
-              return;
-            }
-
-            if (cancelled) return;
-            manifestLink?.setAttribute('href', targetManifestUrl);
-          } catch {
+        // Read manifest JSON to pick courier-icon-512.png (if branding.php did not provide a dedicated icon)
+        // and fallback company name, without reverting manifest href back to generic ./manifest.json
+        const hasDedicatedCourierIcon = Boolean(
+          tenantBranding?.courierIconUrl &&
+            /courier[-_]?icon|512/i.test(tenantBranding.courierIconUrl)
+        );
+        if (!hasDedicatedCourierIcon || !resolvedBrandName) {
+          const enrichFromManifest = async () => {
             try {
-              if (!cancelled) {
-                manifestLink?.setAttribute('href', './manifest.json');
+              if (typeof fetch !== 'function') return;
+              const res = await fetch(targetManifestUrl, {
+                credentials: 'omit',
+                cache: 'no-store',
+                headers: {
+                  Accept: 'application/manifest+json, application/json',
+                },
+              });
+              if (cancelled || !res.ok) return;
+
+              const contentType = (res.headers.get('content-type') || '').toLowerCase();
+              const rawText = await res.text();
+              const trimmed = rawText.trim();
+              if (!contentType.includes('json') || !trimmed || trimmed.startsWith('<')) return;
+
+              const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+              if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || cancelled) {
+                return;
+              }
+
+              if (!resolvedBrandName) {
+                const manifestName = String(parsed.name || parsed.short_name || '').trim();
+                if (manifestName) applyHeadTitle(manifestName);
+              }
+
+              const manifestIcon = pickManifestCourierIcon(parsed);
+              if (manifestIcon && !hasDedicatedCourierIcon) {
+                applyHeadIcons(manifestIcon, false);
               }
             } catch {
-              // ignore
+              // Keep dynamic tenant manifest URL active even if background metadata read fails (e.g. CORS)
             }
-          }
-        };
+          };
 
-        void verifyAndApplyManifest();
+          void enrichFromManifest();
+        }
       }
     } catch {
       // Never let manifest/title synchronization crash React

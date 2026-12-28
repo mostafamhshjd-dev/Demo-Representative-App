@@ -195,15 +195,14 @@ export function resolveApiAssetUrl(rawUrl) {
   if (!trimmed) return '';
   if (/^(https?:|data:|blob:)/i.test(trimmed)) return trimmed;
 
-  if (/^https?:\/\//i.test(API_BASE_URL)) {
-    try {
-      const origin = new URL(API_BASE_URL).origin;
-      return new URL(trimmed, origin).href;
-    } catch {
-      return trimmed;
-    }
+  const base = /^https?:\/\//i.test(API_BASE_URL)
+    ? new URL(API_BASE_URL).origin
+    : DEFAULT_DOMAIN;
+  try {
+    return new URL(trimmed, base).href;
+  } catch {
+    return trimmed;
   }
-  return trimmed;
 }
 
 export function parseOptionalBoolean(value) {
@@ -356,8 +355,29 @@ export function normalizeTenantBranding(raw, fallbackSlug = '') {
   ).trim();
   const nameAr = String(b.name_ar ?? b.app_name_ar ?? b.company_name_ar ?? name).trim();
   const nameEn = String(b.name_en ?? b.app_name_en ?? b.company_name_en ?? name).trim();
+  const courierIconRaw = String(
+    b.courier_icon_512_url ??
+      b.courier_icon_512 ??
+      b.courier_app_icon_512_url ??
+      b.courier_app_icon_url ??
+      b.courier_icon_url ??
+      b.courier_icon ??
+      b.icon_512_url ??
+      b.icon_512 ??
+      b.app_icon_512_url ??
+      b.app_icon_url ??
+      b.app_icon ??
+      b.icon_url ??
+      b.pwa_icon_512 ??
+      b.pwa_icon_url ??
+      (b.icons && typeof b.icons === 'object' && !Array.isArray(b.icons)
+        ? b.icons.courier_512 ?? b.icons.icon_512 ?? b.icons['512'] ?? ''
+        : '') ??
+      ''
+  ).trim();
+  const courierIconUrl = resolveApiAssetUrl(courierIconRaw);
   const logoRaw = String(
-    b.logo_url ?? b.logo ?? b.icon_url ?? b.app_icon ?? b.company_logo ?? ''
+    b.logo_url ?? b.logo ?? b.company_logo ?? courierIconRaw ?? ''
   ).trim();
   const logoUrl = resolveApiAssetUrl(logoRaw);
   const currencySymbol = String(
@@ -379,6 +399,7 @@ export function normalizeTenantBranding(raw, fallbackSlug = '') {
     nameAr: nameAr || undefined,
     nameEn: nameEn || undefined,
     logoUrl: logoUrl || undefined,
+    courierIconUrl: courierIconUrl || undefined,
     currencySymbol: currencySymbol || undefined,
     apkUrl: apkUrl || undefined,
     supportPhone: supportPhone || undefined,
@@ -417,7 +438,10 @@ export function saveTenantBranding(slug, branding) {
 export function getTenantManifestUrl(slug) {
   const clean = sanitizeTenantSlug(slug);
   if (!clean) return './manifest.json';
-  return `${API_BASE_URL}/tenant/manifest.php?c=${encodeURIComponent(clean)}&app=courier`;
+  const base = /^https?:\/\//i.test(API_BASE_URL)
+    ? API_BASE_URL
+    : `${DEFAULT_DOMAIN}${API_BASE_URL.startsWith('/') ? '' : '/'}${API_BASE_URL}`;
+  return `${base}/tenant/manifest.php?c=${encodeURIComponent(clean)}&app=courier`;
 }
 
 /**
@@ -666,6 +690,7 @@ export async function fetchTenantBranding(slug) {
     !normalized.slug &&
     !normalized.name &&
     !normalized.logoUrl &&
+    !normalized.courierIconUrl &&
     normalized.branchMode === undefined &&
     normalized.liveMapEnabled === undefined &&
     normalized.branchTransferEnabled === undefined &&

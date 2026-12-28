@@ -259,6 +259,7 @@ export interface TenantBranding {
   nameAr?: string;
   nameEn?: string;
   logoUrl?: string;
+  courierIconUrl?: string;
   currencySymbol?: string;
   apkUrl?: string;
   supportPhone?: string;

@@ -826,12 +826,14 @@
           pillEl.style.display = 'inline-flex';
         }
 
+        var API_ORIGIN = 'https://shipping-system.codix.uk';
+
         function resolveUrl(val) {
           var s = String(val || '').trim();
           if (!s) return '';
           if (/^(https?:)?\/\//i.test(s) || /^data:/i.test(s)) return s;
-          if (s.charAt(0) === '/') return s;
-          return '/' + s.replace(/^\.?\//, '');
+          if (s.charAt(0) === '/') return API_ORIGIN + s;
+          return API_ORIGIN + '/' + s.replace(/^\.?\//, '');
         }
 
         function showPwaFallbackMode() {
@@ -854,10 +856,20 @@
           }
         }
 
+        function applyHeadIcon(iconHref) {
+          if (!iconHref) return;
+          ['favicon-link', 'apple-icon-180', 'apple-icon-default'].forEach(function (id) {
+            var el = document.getElementById(id);
+            if (el) el.setAttribute('href', iconHref);
+          });
+        }
+
         function applyBranding(data) {
           if (!data || typeof data !== 'object') return;
           var name = String(data.name || data.nameAr || data.nameEn || '').trim();
           var logoUrl = resolveUrl(data.logoUrl || '');
+          var courierIconUrl = resolveUrl(data.courierIconUrl || '');
+          var touchIconUrl = courierIconUrl || logoUrl;
           var apkUrl = resolveUrl(data.apkUrl || '');
 
           if (name) {
@@ -881,12 +893,12 @@
               logoImg.alt = name || 'شعار الشركة';
               logoImg.src = logoUrl;
             }
-            ['favicon-link', 'apple-icon-180', 'apple-icon-default'].forEach(function (id) {
-              var el = document.getElementById(id);
-              if (el) el.setAttribute('href', logoUrl);
-            });
           } else {
             document.documentElement.classList.add('tenant-logo-missing');
+          }
+
+          if (touchIconUrl) {
+            applyHeadIcon(touchIconUrl);
           }
 
           if (apkUrl) {
@@ -941,33 +953,53 @@
           applyBranding(cached);
         }
 
-        // Dynamic manifest directly via HTTP URL (never blob:)
+        // Dynamic manifest directly via absolute HTTPS URL (never blob: or generic manifest.json)
         var manifestEl = document.getElementById('manifest-link');
+        var manifestUrl = API_ORIGIN + '/api/v1/tenant/manifest.php?c=' + encodedSlug + '&app=courier';
         if (manifestEl) {
-          var manifestUrl = '/api/v1/tenant/manifest.php?c=' + encodedSlug + '&app=courier';
-          fetch(manifestUrl + '&_t=' + Date.now(), {
-            credentials: 'include',
-            cache: 'no-store',
-            headers: {
-              Accept: 'application/json, application/manifest+json',
-              'X-Tenant-Slug': slug,
-            },
-          })
-            .then(function (res) {
-              var ct = (res.headers.get('content-type') || '').toLowerCase();
-              if (!res.ok || ct.indexOf('json') === -1) return null;
-              return res.text();
-            })
-            .then(function (txt) {
-              if (!txt || txt.trim().charAt(0) === '<') return;
-              var parsed = JSON.parse(txt);
-              if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
-              manifestEl.setAttribute('href', manifestUrl);
-            })
-            .catch(function () {
-              // Do not replace with generic WebStack manifest for a specific company
-            });
+          manifestEl.setAttribute('href', manifestUrl);
         }
+        fetch(manifestUrl, {
+          credentials: 'omit',
+          cache: 'no-store',
+          headers: {
+            Accept: 'application/manifest+json, application/json',
+          },
+        })
+          .then(function (res) {
+            var ct = (res.headers.get('content-type') || '').toLowerCase();
+            if (!res.ok || ct.indexOf('json') === -1) return null;
+            return res.text();
+          })
+          .then(function (txt) {
+            if (!txt || txt.trim().charAt(0) === '<') return;
+            var parsed = JSON.parse(txt);
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+            if (Array.isArray(parsed.icons)) {
+              var picked = null;
+              for (var i = 0; i < parsed.icons.length; i++) {
+                var ic = parsed.icons[i];
+                if (!ic || typeof ic !== 'object') continue;
+                var srcLow = String(ic.src || '').toLowerCase();
+                if (srcLow.indexOf('courier-icon-512') !== -1 || srcLow.indexOf('courier_icon_512') !== -1) {
+                  picked = ic;
+                  break;
+                }
+                if (!picked && String(ic.sizes || '').indexOf('512') !== -1) {
+                  picked = ic;
+                }
+              }
+              if (picked && picked.src) {
+                var currentCached = readCachedBranding();
+                if (!currentCached || !currentCached.courierIconUrl) {
+                  applyHeadIcon(resolveUrl(picked.src));
+                }
+              }
+            }
+          })
+          .catch(function () {
+            // Keep tenant manifest URL active
+          });
 
         // Always refresh branding from server on open
         fetch('/api/v1/tenant/branding.php?c=' + encodedSlug + '&_t=' + Date.now(), {
@@ -1015,10 +1047,27 @@
               return;
             }
 
+            var courierIconRaw =
+              b.courier_icon_512_url ||
+              b.courier_icon_512 ||
+              b.courier_app_icon_512_url ||
+              b.courier_app_icon_url ||
+              b.courier_icon_url ||
+              b.courier_icon ||
+              b.icon_512_url ||
+              b.icon_512 ||
+              b.app_icon_512_url ||
+              b.app_icon_url ||
+              b.app_icon ||
+              b.icon_url ||
+              b.pwa_icon_512 ||
+              b.pwa_icon_url ||
+              '';
             var fresh = {
               slug: slug,
               name: String(b.app_name || b.courier_app_name || b.name || b.company_name || b.tenant_name || '').trim(),
-              logoUrl: resolveUrl(b.logo_url || b.logo || b.icon_url || b.app_icon || b.company_logo || ''),
+              logoUrl: resolveUrl(b.logo_url || b.logo || b.company_logo || courierIconRaw || ''),
+              courierIconUrl: resolveUrl(courierIconRaw),
               apkUrl: resolveUrl(b.apk_url || b.android_apk_url || b.download_url || b.courier_apk_url || ''),
             };
 
