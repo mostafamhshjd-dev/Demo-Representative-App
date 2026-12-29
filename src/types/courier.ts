@@ -118,6 +118,7 @@ export interface ShipmentTask {
   timeWindow?: string;
   customerName: string;
   customerPhone: string;
+  customerAltPhone?: string;
   customerRating?: number;
   address: string;
   district: string;
@@ -128,9 +129,14 @@ export interface ShipmentTask {
   isApproxLocation?: boolean;
   currencySymbol?: string;
   codAmount: number;
+  orderValue?: number;
   shippingFee?: number;
   isPrepaid: boolean;
   merchantName: string;
+  merchantAddress?: string;
+  merchantPhone?: string;
+  merchantLat?: number | null;
+  merchantLng?: number | null;
   itemsSummary: string;
   itemsCount: number;
   weightKg?: number;
@@ -314,6 +320,7 @@ export interface ActiveRouteStop {
   stopType: 'pickup' | 'delivery' | 'return';
   customerName: string;
   customerPhone: string;
+  customerAltPhone?: string;
   merchantName: string;
   merchantAddress?: string;
   merchantPhone?: string;
@@ -331,6 +338,7 @@ export interface ActiveRouteStop {
   itemsSummary: string;
   itemsCount: number;
   codAmount: number;
+  orderValue?: number;
   shippingFee?: number;
   isPrepaid: boolean;
   locationAccuracy: LocationAccuracyLevel;

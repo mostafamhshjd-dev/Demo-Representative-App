@@ -347,23 +347,122 @@ export function normalizeShipment(
         item.client_name
       ) || 'عميل';
 
+  const merchantObj =
+    item.merchant && typeof item.merchant === 'object' ? (item.merchant as AnyRecord) : null;
+  const storeObj =
+    item.store && typeof item.store === 'object' ? (item.store as AnyRecord) : null;
+  const senderObj =
+    item.sender && typeof item.sender === 'object' ? (item.sender as AnyRecord) : null;
+
+  const merchantPhone = pickNonEmptyString(
+    item.merchant_phone,
+    item.store_phone,
+    item.sender_phone,
+    item.pickup_phone,
+    item.merchant_mobile,
+    item.store_mobile,
+    item.sender_mobile,
+    merchantObj?.phone,
+    merchantObj?.mobile,
+    merchantObj?.store_phone,
+    merchantObj?.contact_phone,
+    storeObj?.phone,
+    storeObj?.mobile,
+    senderObj?.phone,
+    senderObj?.mobile,
+    item.contact_phone,
+    isPickup ? item.phone : '',
+    isPickup ? item.mobile : ''
+  );
+
+  const merchantAddress = pickNonEmptyString(
+    item.pickup_address,
+    item.merchant_address,
+    item.store_address,
+    item.sender_address,
+    merchantObj?.address,
+    storeObj?.address,
+    senderObj?.address,
+    isPickup ? item.address : ''
+  );
+
+  const merchantLat = toNullableNumber(
+    item.pickup_lat ??
+      item.merchant_lat ??
+      item.store_lat ??
+      item.sender_lat ??
+      item.origin_lat ??
+      merchantObj?.lat ??
+      merchantObj?.latitude ??
+      storeObj?.lat ??
+      storeObj?.latitude ??
+      senderObj?.lat ??
+      senderObj?.latitude ??
+      (isPickup ? item.lat ?? item.latitude ?? item.coords?.lat : null)
+  );
+
+  const merchantLng = toNullableNumber(
+    item.pickup_lng ??
+      item.pickup_lon ??
+      item.merchant_lng ??
+      item.merchant_lon ??
+      item.store_lng ??
+      item.store_lon ??
+      item.sender_lng ??
+      item.sender_lon ??
+      item.origin_lng ??
+      merchantObj?.lng ??
+      merchantObj?.lon ??
+      merchantObj?.longitude ??
+      storeObj?.lng ??
+      storeObj?.lon ??
+      storeObj?.longitude ??
+      senderObj?.lng ??
+      senderObj?.lon ??
+      senderObj?.longitude ??
+      (isPickup ? item.lng ?? item.lon ?? item.longitude ?? item.coords?.lng : null)
+  );
+
   const customerPhone = isPickup
-    ? String(
-        item.merchant_phone ??
-          item.sender_phone ??
-          item.pickup_phone ??
-          item.contact_phone ??
-          item.customer_phone ??
-          item.phone ??
-          ''
-      )
+    ? merchantPhone ||
+      String(item.customer_phone ?? item.phone ?? '')
     : String(
         item.customer_phone ??
           item.receiver_phone ??
           item.recipient_phone ??
+          item.receiver_mobile ??
           item.phone ??
           ''
       );
+
+  const rawAltPhone = isPickup
+    ? ''
+    : pickNonEmptyString(
+        item.customer_alt_phone,
+        item.receiver_alt_phone,
+        item.receiver_phone_2,
+        item.customer_phone_2,
+        item.alt_phone,
+        item.alternate_phone,
+        item.secondary_phone,
+        item.phone_2,
+        item.phone2,
+        item.other_phone,
+        item.extra_phone
+      );
+  const customerAltPhone =
+    rawAltPhone && rawAltPhone !== customerPhone ? rawAltPhone : undefined;
+
+  const orderValue = toNullableNumber(
+    item.order_value ??
+      item.order_amount ??
+      item.subtotal ??
+      item.sub_total ??
+      item.product_price ??
+      item.items_price ??
+      item.goods_value ??
+      item.package_value
+  );
 
   const address = isPickup
     ? String(
@@ -522,6 +621,7 @@ export function normalizeShipment(
     timeWindow: item.time_window || item.delivery_slot || item.pickup_slot || undefined,
     customerName,
     customerPhone,
+    customerAltPhone,
     customerRating:
       item.customer_rating !== undefined &&
       item.customer_rating !== null &&
@@ -539,12 +639,17 @@ export function normalizeShipment(
     ),
     currencySymbol: pickNonEmptyString(item.currency_symbol) || undefined,
     codAmount: cod,
+    orderValue: orderValue !== null ? orderValue : undefined,
     shippingFee,
     isPrepaid:
       item.is_prepaid !== undefined
         ? Boolean(item.is_prepaid)
         : item.payment_type === 'prepaid' || cod <= 0,
     merchantName,
+    merchantAddress: merchantAddress || undefined,
+    merchantPhone: merchantPhone || undefined,
+    merchantLat,
+    merchantLng,
     itemsSummary: String(
       item.items_summary ??
         item.description ??

@@ -5,6 +5,8 @@ import {
   ArrowLeftRight,
   Banknote,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Crosshair,
   ExternalLink,
   Layers,
@@ -12,9 +14,12 @@ import {
   MapPin,
   MessageCircle,
   Navigation,
+  Package,
   PackageCheck,
   Phone,
+  Receipt,
   RefreshCw,
+  Route,
   Store,
   User,
   XCircle,
@@ -148,12 +153,17 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
   const [satelliteMode, setSatelliteMode] = useState(false);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [routeLoading, setRouteLoading] = useState(false);
+  const [isSheetExpanded, setIsSheetExpanded] = useState(false);
+  const [routeTrigger, setRouteTrigger] = useState(0);
   const [outOfPocketChecked, setOutOfPocketChecked] = useState<Record<string, boolean>>({});
   const [outOfPocketAmount, setOutOfPocketAmount] = useState<Record<string, string>>({});
   const [activeRouteInfo, setActiveRouteInfo] = useState<{
     distanceKm: number;
     durationMin: number;
   } | null>(null);
+  const sheetScrollRef = useRef<HTMLDivElement | null>(null);
+  const isSheetExpandedRef = useRef(false);
+  isSheetExpandedRef.current = isSheetExpanded;
 
   // Unified active non-completed stops (route + unbatched direct tasks)
   const activeStops = useMemo(() => {
@@ -253,6 +263,11 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
     () => stageTargets.find((p) => p.key === selectedKey) || stageTargets[0] || null,
     [stageTargets, selectedKey]
   );
+
+  // Reset sheet back to compact mode when switching stages or selecting a different stop
+  useEffect(() => {
+    setIsSheetExpanded(false);
+  }, [stage, selectedTarget?.key]);
 
   const drawRoutePolyline = useCallback(
     (coords: Array<[number, number]> | null, kind: 'merchant' | 'customer' = 'customer') => {
@@ -439,8 +454,8 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
           [toLat, toLng],
         ]);
         map.fitBounds(bounds, {
-          paddingTopLeft: [44, 86],
-          paddingBottomRight: [44, 290],
+          paddingTopLeft: [40, 82],
+          paddingBottomRight: [40, isSheetExpandedRef.current ? 340 : 200],
           maxZoom: 16,
           animate: true,
         });
@@ -513,6 +528,7 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
     selectedTarget?.hasCoords,
     selectedTarget?.lat,
     selectedTarget?.lng,
+    routeTrigger,
     drawRoutePolyline,
   ]);
 
@@ -522,6 +538,26 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
     map.setView([courierLocRef.current.lat, courierLocRef.current.lng], 15, {
       animate: true,
     });
+  };
+
+  const handleInAppRoute = () => {
+    if (!selectedTarget?.hasCoords) return;
+    // Collapse the sheet so ~70%+ of the map & full route polyline are visible immediately
+    setIsSheetExpanded(false);
+    isSheetExpandedRef.current = false;
+    setRouteTrigger((n) => n + 1);
+  };
+
+  const handleOpenDeliveryActions = () => {
+    setIsSheetExpanded(true);
+    window.setTimeout(() => {
+      if (sheetScrollRef.current) {
+        sheetScrollRef.current.scrollTo({
+          top: sheetScrollRef.current.scrollHeight,
+          behavior: 'smooth',
+        });
+      }
+    }, 80);
   };
 
   const handlePickupConfirm = (stop: ActiveRouteStop) => {
@@ -539,6 +575,55 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
   const isDeliveringThisStop = Boolean(
     selectedTarget && deliveringStopId === selectedTarget.stop.id
   );
+
+  // Real financial breakdown for Stage 2 (Customer Delivery) without fabricating numbers
+  const stopShippingFee =
+    selectedTarget && typeof selectedTarget.stop.shippingFee === 'number' && selectedTarget.stop.shippingFee > 0
+      ? selectedTarget.stop.shippingFee
+      : 0;
+  const stopCodRaw = selectedTarget && !selectedTarget.stop.isPrepaid ? selectedTarget.stop.codAmount : 0;
+  const stopExplicitOrderValue =
+    selectedTarget &&
+    typeof selectedTarget.stop.orderValue === 'number' &&
+    selectedTarget.stop.orderValue > 0
+      ? selectedTarget.stop.orderValue
+      : null;
+  const stopOrderValueDisplay =
+    selectedTarget && !selectedTarget.stop.isPrepaid
+      ? stopExplicitOrderValue !== null
+        ? stopExplicitOrderValue
+        : stopShippingFee > 0 && stopCodRaw >= stopShippingFee
+          ? stopCodRaw - stopShippingFee
+          : null
+      : null;
+  const stopTotalDueDisplay =
+    selectedTarget && !selectedTarget.stop.isPrepaid
+      ? stopExplicitOrderValue !== null && stopShippingFee > 0 && stopCodRaw < stopExplicitOrderValue
+        ? stopExplicitOrderValue + stopShippingFee
+        : stopCodRaw
+      : 0;
+  const customerAltPhone = selectedTarget?.stop.customerAltPhone || '';
+  const hasCustomerNotes = Boolean(
+    selectedTarget?.kind === 'customer' && selectedTarget.stop.notes && selectedTarget.stop.notes.trim()
+  );
+  const hasItemsSummary = Boolean(
+    selectedTarget?.kind === 'customer' &&
+      selectedTarget.stop.itemsSummary &&
+      selectedTarget.stop.itemsSummary.trim()
+  );
+  const googleMapsUrl =
+    selectedTarget && selectedTarget.hasCoords
+      ? buildGoogleMapsUrl(selectedTarget.lat, selectedTarget.lng, selectedTarget.address)
+      : '';
+  const whatsAppUrl =
+    selectedTarget && selectedTarget.kind === 'customer' && selectedTarget.phone
+      ? formatWhatsAppUrl(
+          selectedTarget.phone,
+          lang === 'ar'
+            ? `السلام عليكم، أنا مندوب التوصيل بخصوص طلبكم رقم #${selectedTarget.stop.trackingNumber}.`
+            : `Hello, I am your courier for order #${selectedTarget.stop.trackingNumber}.`
+        )
+      : '';
 
   return (
     <div className="relative w-full h-[calc(100dvh-60px-68px)] min-h-[460px] bg-surface overflow-hidden">
@@ -621,297 +706,645 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
         </div>
       </div>
 
-      {/* Stage Target Bottom Action Card */}
+      {/* Collapsible Uber/Talabat-style Bottom Sheet (default compact so ~70%+ of map stays visible) */}
       {selectedTarget && (
-        <div className="absolute bottom-3 inset-x-3 z-[400] max-w-xl mx-auto">
-          <div className="rounded-3xl bg-surface-container-low/96 backdrop-blur-xl border border-outline-variant/45 shadow-2xl p-4 space-y-3">
-            {/* Header row */}
-            <div className="flex items-start justify-between gap-2.5">
-              <div className="flex items-start gap-2.5 min-w-0">
-                <div
-                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                    selectedTarget.kind === 'merchant'
-                      ? 'bg-secondary/15 text-secondary'
-                      : 'bg-primary/15 text-primary'
-                  }`}
-                >
-                  {selectedTarget.kind === 'merchant' ? (
-                    <Store className="w-5 h-5" />
-                  ) : (
-                    <User className="w-5 h-5" />
-                  )}
+        <div className="absolute bottom-2 inset-x-2.5 sm:inset-x-3 z-[400] max-w-xl mx-auto">
+          <div className="rounded-3xl bg-surface-container-low/96 backdrop-blur-xl border border-outline-variant/45 shadow-2xl overflow-hidden transition-all">
+            {/* Grab Handle & Compact Header (one-tap toggle) */}
+            <div className="px-3 pt-2 pb-2">
+              <button
+                type="button"
+                aria-expanded={isSheetExpanded}
+                onClick={() => setIsSheetExpanded((prev) => !prev)}
+                className="w-full flex flex-col items-center cursor-pointer focus:outline-none"
+              >
+                <span className="w-10 h-1 rounded-full bg-outline-variant/60 mb-2" />
+                <div className="w-full flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0 text-start">
+                    <div
+                      className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                        selectedTarget.kind === 'merchant'
+                          ? 'bg-amber-500/15 text-amber-500'
+                          : 'bg-primary/15 text-primary'
+                      }`}
+                    >
+                      {selectedTarget.kind === 'merchant' ? (
+                        <Store className="w-4 h-4" />
+                      ) : (
+                        <User className="w-4 h-4" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[10px] font-bold text-on-surface-variant leading-tight truncate">
+                        {selectedTarget.kind === 'merchant'
+                          ? lang === 'ar'
+                            ? 'المرحلة 1 · التاجر'
+                            : 'Stage 1 · Merchant'
+                          : lang === 'ar'
+                            ? `المرحلة 2 · #${selectedTarget.stop.trackingNumber}`
+                            : `Stage 2 · #${selectedTarget.stop.trackingNumber}`}
+                        {activeRouteInfo && selectedTarget.hasCoords
+                          ? ` · ${formatDistance(activeRouteInfo.distanceKm, lang)} (~${activeRouteInfo.durationMin}${lang === 'ar' ? 'د' : 'm'})`
+                          : ''}
+                      </p>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <h3 className="text-xs sm:text-sm font-extrabold text-on-surface truncate leading-snug">
+                          {selectedTarget.label}
+                        </h3>
+                        {selectedTarget.kind === 'customer' && (
+                          <span
+                            className={`shrink-0 font-telemetry text-[10px] sm:text-[11px] font-extrabold px-1.5 py-0.5 rounded-lg tabular-nums ${
+                              selectedTarget.stop.isPrepaid
+                                ? 'bg-primary/12 text-primary'
+                                : 'bg-secondary/15 text-secondary'
+                            }`}
+                          >
+                            {selectedTarget.stop.isPrepaid
+                              ? lang === 'ar'
+                                ? 'مدفوع'
+                                : 'Prepaid'
+                              : `${formatMoney(stopTotalDueDisplay)} ${displayCurrency}`}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <span className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-surface-container-high border border-outline-variant/40 text-[10px] sm:text-[11px] font-extrabold text-on-surface whitespace-nowrap">
+                    <span>
+                      {isSheetExpanded
+                        ? lang === 'ar'
+                          ? 'إخفاء'
+                          : 'Hide'
+                        : lang === 'ar'
+                          ? 'التفاصيل'
+                          : 'Details'}
+                    </span>
+                    {isSheetExpanded ? (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    )}
+                  </span>
                 </div>
-                <div className="min-w-0">
-                  <p className="text-[11px] font-bold text-on-surface-variant">
+              </button>
+
+              {/* Slim single-line warning when coordinates are missing */}
+              {!selectedTarget.hasCoords && (
+                <div className="mt-1.5 rounded-lg bg-amber-500/12 border border-amber-500/35 px-2.5 py-1 flex items-center gap-1.5 text-[10.5px] font-bold text-amber-500">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
                     {selectedTarget.kind === 'merchant'
                       ? lang === 'ar'
-                        ? 'الاستلام من التاجر'
-                        : 'Pickup from Merchant'
+                        ? 'إحداثيات التاجر غير مسجّلة — تواصل عبر زر الاتصال'
+                        : 'Merchant GPS missing — use Call button'
                       : lang === 'ar'
-                        ? `التسليم للعميل #${selectedTarget.stop.trackingNumber}`
-                        : `Deliver #${selectedTarget.stop.trackingNumber}`}
-                  </p>
-                  <h3 className="text-sm font-extrabold text-on-surface break-words">
-                    {selectedTarget.label}
-                  </h3>
-                  {selectedTarget.address && (
-                    <p className="text-[11px] text-on-surface-variant flex items-start gap-1 mt-0.5 line-clamp-2">
-                      <MapPin className="w-3 h-3 shrink-0 mt-0.5" />
-                      <span>{selectedTarget.address}</span>
-                    </p>
-                  )}
-                  {selectedTarget.kind === 'customer' && selectedTarget.stop.notes && (
-                    <p className="text-[11px] font-semibold text-secondary mt-0.5 line-clamp-2">
-                      {selectedTarget.stop.notes}
-                    </p>
-                  )}
+                        ? 'إحداثيات العميل غير مسجّلة — تواصل عبر زر الاتصال'
+                        : 'Customer GPS missing — use Call button'}
+                  </span>
                 </div>
-              </div>
-
-              <div className="text-end shrink-0">
-                {activeRouteInfo && selectedTarget.hasCoords && (
-                  <>
-                    <p className="font-telemetry text-sm font-extrabold text-primary tabular-nums">
-                      {formatDistance(activeRouteInfo.distanceKm, lang)}
-                    </p>
-                    <p className="text-[10px] font-bold text-on-surface-variant tabular-nums">
-                      {lang === 'ar'
-                        ? `~${activeRouteInfo.durationMin} د`
-                        : `~${activeRouteInfo.durationMin} min`}
-                    </p>
-                  </>
-                )}
-                {selectedTarget.kind === 'customer' && !selectedTarget.stop.isPrepaid && (
-                  <p className="font-telemetry text-[11px] font-extrabold text-secondary tabular-nums mt-0.5">
-                    {formatMoney(selectedTarget.stop.codAmount)} {displayCurrency}
-                  </p>
-                )}
-              </div>
+              )}
             </div>
 
-            {/* Explicit warning if coordinates are missing — NEVER show a random pin */}
-            {!selectedTarget.hasCoords && (
-              <div className="rounded-xl bg-amber-500/12 border border-amber-500/35 px-3 py-2 flex items-center gap-2 text-xs font-bold text-amber-500">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>
-                  {selectedTarget.kind === 'merchant'
-                    ? lang === 'ar'
-                      ? 'موقع التاجر غير مسجّل — تواصل مع التاجر'
-                      : 'Merchant location not saved — call merchant'
-                    : lang === 'ar'
-                      ? 'موقع العميل غير مسجّل — تواصل مع العميل'
-                      : 'Customer location not saved — call customer'}
-                </span>
-              </div>
-            )}
-
-            {/* Stage 1: Merchant Pickup Actions */}
-            {selectedTarget.kind === 'merchant' ? (
-              <div className="space-y-2.5">
-                <div className="grid grid-cols-2 gap-1.5 sm:gap-2">
+            {/* COMPACT MODE BODY (default collapsed — keeps ~70%+ map visible) */}
+            {!isSheetExpanded && (
+              <div className="px-3 pb-2.5 space-y-2">
+                {/* Action Row: Call | WhatsApp (Stage 2) | In-App Route | Google Maps */}
+                <div
+                  className={`grid gap-1.5 ${
+                    selectedTarget.kind === 'merchant' ? 'grid-cols-3' : 'grid-cols-4'
+                  }`}
+                >
                   {selectedTarget.phone ? (
                     <a
                       href={`tel:${selectedTarget.phone}`}
-                      className="min-h-[50px] sm:min-h-[42px] px-2 py-1.5 rounded-xl bg-primary/14 hover:bg-primary/22 text-primary border border-primary/30 text-[11px] sm:text-xs font-extrabold inline-flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 text-center leading-tight"
+                      className="min-h-[42px] px-1 py-1.5 rounded-xl bg-primary/14 hover:bg-primary/22 text-primary border border-primary/30 text-[10px] sm:text-[11px] font-extrabold inline-flex flex-col items-center justify-center gap-0.5 text-center leading-[1.15]"
                     >
-                      <Phone className="w-4 h-4 shrink-0" />
-                      <span>{lang === 'ar' ? 'اتصال بالتاجر' : 'Call Merchant'}</span>
+                      <Phone className="w-3.5 h-3.5 shrink-0" />
+                      <span>{lang === 'ar' ? 'اتصال' : 'Call'}</span>
                     </a>
                   ) : (
-                    <div className="min-h-[50px] sm:min-h-[42px] px-2 py-1.5 rounded-xl bg-surface-container text-on-surface-variant/65 text-[11px] sm:text-xs font-bold inline-flex items-center justify-center text-center leading-tight">
-                      {lang === 'ar' ? 'بدون رقم للتاجر' : 'No Phone'}
+                    <div className="min-h-[42px] px-1 py-1.5 rounded-xl bg-surface-container text-on-surface-variant/60 text-[10px] font-bold inline-flex flex-col items-center justify-center gap-0.5 text-center leading-[1.15]">
+                      <Phone className="w-3.5 h-3.5 shrink-0 opacity-50" />
+                      <span>{lang === 'ar' ? 'بدون رقم' : 'No #'}</span>
                     </div>
                   )}
 
+                  {selectedTarget.kind === 'customer' &&
+                    (whatsAppUrl ? (
+                      <a
+                        href={whatsAppUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[42px] px-1 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-500 border border-emerald-500/35 text-[10px] sm:text-[11px] font-extrabold inline-flex flex-col items-center justify-center gap-0.5 text-center leading-[1.15]"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>{lang === 'ar' ? 'واتساب' : 'WhatsApp'}</span>
+                      </a>
+                    ) : (
+                      <div className="min-h-[42px] px-1 py-1.5 rounded-xl bg-surface-container text-on-surface-variant/60 text-[10px] font-bold inline-flex flex-col items-center justify-center gap-0.5 text-center leading-[1.15]">
+                        <MessageCircle className="w-3.5 h-3.5 shrink-0 opacity-50" />
+                        <span>{lang === 'ar' ? 'واتساب' : 'WhatsApp'}</span>
+                      </div>
+                    ))}
+
+                  <button
+                    type="button"
+                    disabled={!selectedTarget.hasCoords}
+                    onClick={handleInAppRoute}
+                    className={`min-h-[42px] px-1 py-1.5 rounded-xl border text-[9.5px] sm:text-[11px] font-extrabold inline-flex flex-col items-center justify-center gap-0.5 text-center leading-[1.15] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                      selectedTarget.kind === 'merchant'
+                        ? 'bg-amber-500/14 hover:bg-amber-500/22 text-amber-500 border-amber-500/35'
+                        : 'bg-sky-500/14 hover:bg-sky-500/22 text-sky-400 border-sky-500/35'
+                    }`}
+                  >
+                    <Route className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {lang === 'ar' ? 'مسار داخل التطبيق' : 'In-App Route'}
+                    </span>
+                  </button>
+
                   {selectedTarget.hasCoords ? (
                     <a
-                      href={buildGoogleMapsUrl(
-                        selectedTarget.lat,
-                        selectedTarget.lng,
-                        selectedTarget.address
-                      )}
+                      href={googleMapsUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="min-h-[50px] sm:min-h-[42px] px-2 py-1.5 rounded-xl bg-secondary text-white text-[11px] sm:text-xs font-extrabold inline-flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 text-center leading-tight shadow-md"
+                      className="min-h-[42px] px-1 py-1.5 rounded-xl bg-secondary text-white text-[9.5px] sm:text-[11px] font-extrabold inline-flex flex-col items-center justify-center gap-0.5 text-center leading-[1.15] shadow-sm"
                     >
-                      <ExternalLink className="w-4 h-4 shrink-0" />
-                      <span>{lang === 'ar' ? 'التوجيه للتاجر' : 'Navigate'}</span>
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                      <span>{lang === 'ar' ? 'خرائط Google' : 'Google Maps'}</span>
                     </a>
                   ) : (
-                    <div className="min-h-[50px] sm:min-h-[42px] px-2 py-1.5 rounded-xl bg-surface-container text-on-surface-variant/65 text-[11px] sm:text-xs font-bold inline-flex items-center justify-center text-center leading-tight">
-                      {lang === 'ar' ? 'بدون إحداثيات' : 'No GPS'}
+                    <div className="min-h-[42px] px-1 py-1.5 rounded-xl bg-surface-container text-on-surface-variant/60 text-[9.5px] font-bold inline-flex flex-col items-center justify-center gap-0.5 text-center leading-[1.15]">
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0 opacity-50" />
+                      <span>{lang === 'ar' ? 'بدون GPS' : 'No GPS'}</span>
                     </div>
                   )}
                 </div>
 
-                {onConfirmMerchantPickup && (
-                  <>
-                    <div className="rounded-xl bg-surface-container border border-outline-variant/30 px-3 py-2 space-y-2">
-                      <label className="flex items-center gap-2 cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(outOfPocketChecked[selectedTarget.stop.id])}
-                          onChange={(e) =>
-                            setOutOfPocketChecked((prev) => ({
-                              ...prev,
-                              [selectedTarget.stop.id]: e.target.checked,
-                            }))
-                          }
-                          className="w-4 h-4 accent-primary rounded cursor-pointer"
-                        />
-                        <Banknote className="w-3.5 h-3.5 text-primary shrink-0" />
-                        <span className="text-[11px] font-bold text-on-surface">
+                {/* Single slim primary action button */}
+                {selectedTarget.kind === 'merchant'
+                  ? onConfirmMerchantPickup && (
+                      <button
+                        type="button"
+                        disabled={Boolean(confirmingPickupStopId)}
+                        onClick={() => handlePickupConfirm(selectedTarget.stop)}
+                        className="w-full min-h-[42px] px-4 rounded-2xl bg-primary hover:bg-primary-fixed text-on-primary text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-md shadow-primary/25 cursor-pointer disabled:opacity-60"
+                      >
+                        {isConfirmingThisPickup ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <PackageCheck className="w-4 h-4" />
+                        )}
+                        <span>
                           {lang === 'ar'
-                            ? 'دفعت للتاجر كاش من جيبي'
-                            : 'Paid merchant cash out of pocket'}
+                            ? 'تأكيد الاستلام من التاجر'
+                            : 'Confirm Merchant Pickup'}
                         </span>
-                      </label>
+                      </button>
+                    )
+                  : (onQuickFullDelivery || onOpenOutcomeSheet) && (
+                      <button
+                        type="button"
+                        onClick={handleOpenDeliveryActions}
+                        className="w-full min-h-[42px] px-4 rounded-2xl bg-primary hover:bg-primary-fixed text-on-primary text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-md shadow-primary/25 cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>{lang === 'ar' ? 'تسجيل التسليم' : 'Record Delivery'}</span>
+                      </button>
+                    )}
+              </div>
+            )}
 
-                      {outOfPocketChecked[selectedTarget.stop.id] && (
-                        <div className="flex items-center gap-2 bg-surface-container-high border border-primary/40 rounded-lg px-2.5 h-9">
+            {/* EXPANDED MODE BODY */}
+            {isSheetExpanded && (
+              <div
+                ref={sheetScrollRef}
+                className="max-h-[54dvh] overflow-y-auto px-3 pb-3 pt-1 space-y-2.5 border-t border-outline-variant/25"
+              >
+                {selectedTarget.kind === 'merchant' ? (
+                  /* Stage 1 Expanded: Full Merchant Pickup Details */
+                  <>
+                    <div className="rounded-2xl bg-surface-container border border-outline-variant/30 p-3 space-y-2 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-bold text-on-surface-variant">
+                            {lang === 'ar' ? 'اسم المتجر / التاجر' : 'Store / Merchant'}
+                          </p>
+                          <p className="text-sm font-extrabold text-on-surface break-words">
+                            {selectedTarget.label}
+                          </p>
+                        </div>
+                        {activeRouteInfo && selectedTarget.hasCoords && (
+                          <span className="shrink-0 font-telemetry text-[11px] font-extrabold text-primary tabular-nums bg-primary/10 px-2 py-1 rounded-xl">
+                            {formatDistance(activeRouteInfo.distanceKm, lang)}
+                          </span>
+                        )}
+                      </div>
+
+                      {selectedTarget.address && (
+                        <div className="flex items-start gap-2 text-on-surface-variant">
+                          <MapPin className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-500" />
+                          <span className="leading-snug">{selectedTarget.address}</span>
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-outline-variant/25">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <Phone className="w-3.5 h-3.5 text-primary shrink-0" />
+                          {selectedTarget.phone ? (
+                            <span
+                              className="font-telemetry text-xs font-bold text-on-surface truncate"
+                              dir="ltr"
+                            >
+                              {selectedTarget.phone}
+                            </span>
+                          ) : (
+                            <span className="text-[11px] font-semibold text-on-surface-variant/70">
+                              {lang === 'ar' ? 'غير مسجّل' : 'Not saved'}
+                            </span>
+                          )}
+                        </div>
+                        {selectedTarget.phone && (
+                          <a
+                            href={`tel:${selectedTarget.phone}`}
+                            className="shrink-0 px-3 py-1.5 rounded-xl bg-primary/14 text-primary border border-primary/30 text-[11px] font-extrabold inline-flex items-center gap-1"
+                          >
+                            <Phone className="w-3 h-3" />
+                            <span>{lang === 'ar' ? 'اتصال' : 'Call'}</span>
+                          </a>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 text-[11px] text-on-surface-variant pt-1 border-t border-outline-variant/25">
+                        <Crosshair className="w-3.5 h-3.5 shrink-0" />
+                        {selectedTarget.hasCoords &&
+                        selectedTarget.lat !== null &&
+                        selectedTarget.lng !== null ? (
+                          <span className="font-telemetry tabular-nums" dir="ltr">
+                            {selectedTarget.lat.toFixed(5)}, {selectedTarget.lng.toFixed(5)}
+                          </span>
+                        ) : (
+                          <span className="text-amber-500 font-bold">
+                            {lang === 'ar' ? 'بدون إحداثيات مسجّلة' : 'No saved GPS coordinates'}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Out-of-pocket cash option */}
+                    {onConfirmMerchantPickup && (
+                      <div className="rounded-2xl bg-surface-container border border-outline-variant/30 px-3 py-2.5 space-y-2">
+                        <label className="flex items-center gap-2 cursor-pointer select-none">
                           <input
-                            type="number"
-                            inputMode="decimal"
-                            min={0}
-                            step="any"
-                            value={outOfPocketAmount[selectedTarget.stop.id] || ''}
+                            type="checkbox"
+                            checked={Boolean(outOfPocketChecked[selectedTarget.stop.id])}
                             onChange={(e) =>
-                              setOutOfPocketAmount((prev) => ({
+                              setOutOfPocketChecked((prev) => ({
                                 ...prev,
-                                [selectedTarget.stop.id]: e.target.value,
+                                [selectedTarget.stop.id]: e.target.checked,
                               }))
                             }
-                            placeholder={lang === 'ar' ? 'المبلغ المدفوع' : 'Amount'}
-                            className="w-full bg-transparent text-xs font-telemetry font-bold text-primary focus:outline-none tabular-nums"
-                            dir="ltr"
+                            className="w-4 h-4 accent-primary rounded cursor-pointer"
                           />
-                          <span className="text-[11px] font-bold text-primary shrink-0">
-                            {displayCurrency}
+                          <Banknote className="w-4 h-4 text-primary shrink-0" />
+                          <span className="text-xs font-bold text-on-surface">
+                            {lang === 'ar'
+                              ? 'دفعت للتاجر كاش من جيبي'
+                              : 'Paid merchant cash out of pocket'}
                           </span>
+                        </label>
+
+                        {outOfPocketChecked[selectedTarget.stop.id] && (
+                          <div className="flex items-center gap-2 bg-surface-container-high border border-primary/40 rounded-xl px-3 h-10">
+                            <input
+                              type="number"
+                              inputMode="decimal"
+                              min={0}
+                              step="any"
+                              value={outOfPocketAmount[selectedTarget.stop.id] || ''}
+                              onChange={(e) =>
+                                setOutOfPocketAmount((prev) => ({
+                                  ...prev,
+                                  [selectedTarget.stop.id]: e.target.value,
+                                }))
+                              }
+                              placeholder={lang === 'ar' ? 'المبلغ المدفوع' : 'Amount paid'}
+                              className="w-full bg-transparent text-xs font-telemetry font-bold text-primary focus:outline-none tabular-nums"
+                              dir="ltr"
+                            />
+                            <span className="text-xs font-bold text-primary shrink-0">
+                              {displayCurrency}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Two Routing Buttons */}
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={!selectedTarget.hasCoords}
+                        onClick={handleInAppRoute}
+                        className="min-h-[42px] px-2.5 py-2 rounded-xl bg-amber-500/14 hover:bg-amber-500/22 text-amber-500 border border-amber-500/35 text-[11px] sm:text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45"
+                      >
+                        <Route className="w-4 h-4 shrink-0" />
+                        <span>{lang === 'ar' ? 'مسار داخل التطبيق' : 'In-App Route'}</span>
+                      </button>
+
+                      {selectedTarget.hasCoords ? (
+                        <a
+                          href={googleMapsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[42px] px-2.5 py-2 rounded-xl bg-secondary text-white text-[11px] sm:text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm"
+                        >
+                          <ExternalLink className="w-4 h-4 shrink-0" />
+                          <span>{lang === 'ar' ? 'خرائط Google' : 'Google Maps'}</span>
+                        </a>
+                      ) : (
+                        <div className="min-h-[42px] px-2.5 py-2 rounded-xl bg-surface-container text-on-surface-variant/60 text-[11px] font-bold inline-flex items-center justify-center">
+                          {lang === 'ar' ? 'بدون GPS' : 'No GPS'}
                         </div>
                       )}
                     </div>
 
-                    <button
-                      type="button"
-                      disabled={Boolean(confirmingPickupStopId)}
-                      onClick={() => handlePickupConfirm(selectedTarget.stop)}
-                      className="w-full min-h-[48px] px-4 rounded-2xl bg-primary hover:bg-primary-fixed text-on-primary text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-lg shadow-primary/25 cursor-pointer disabled:opacity-60"
-                    >
-                      {isConfirmingThisPickup ? (
-                        <Loader2 className="w-4.5 h-4.5 animate-spin" />
-                      ) : (
-                        <PackageCheck className="w-4.5 h-4.5" />
-                      )}
-                      <span>
-                        {lang === 'ar' ? 'تأكيد الاستلام من التاجر' : 'Confirm Merchant Pickup'}
-                      </span>
-                    </button>
+                    {onConfirmMerchantPickup && (
+                      <button
+                        type="button"
+                        disabled={Boolean(confirmingPickupStopId)}
+                        onClick={() => handlePickupConfirm(selectedTarget.stop)}
+                        className="w-full min-h-[46px] px-4 rounded-2xl bg-primary hover:bg-primary-fixed text-on-primary text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-lg shadow-primary/25 cursor-pointer disabled:opacity-60"
+                      >
+                        {isConfirmingThisPickup ? (
+                          <Loader2 className="w-4.5 h-4.5 animate-spin" />
+                        ) : (
+                          <PackageCheck className="w-4.5 h-4.5" />
+                        )}
+                        <span>
+                          {lang === 'ar'
+                            ? 'تأكيد الاستلام من التاجر'
+                            : 'Confirm Merchant Pickup'}
+                        </span>
+                      </button>
+                    )}
                   </>
-                )}
-              </div>
-            ) : (
-              /* Stage 2: Customer Delivery Actions */
-              <div className="space-y-2">
-                <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
-                  {selectedTarget.phone ? (
-                    <a
-                      href={`tel:${selectedTarget.phone}`}
-                      className="min-h-[50px] sm:min-h-[40px] px-1.5 sm:px-2 py-1.5 rounded-xl bg-primary/14 hover:bg-primary/22 text-primary border border-primary/30 text-[11px] sm:text-xs font-extrabold inline-flex flex-col sm:flex-row items-center justify-center gap-1 whitespace-nowrap"
-                    >
-                      <Phone className="w-4 h-4 shrink-0" />
-                      <span>{lang === 'ar' ? 'اتصال' : 'Call'}</span>
-                    </a>
-                  ) : (
-                    <div className="min-h-[50px] sm:min-h-[40px] px-1.5 sm:px-2 py-1.5 rounded-xl bg-surface-container text-on-surface-variant/60 text-[11px] sm:text-xs font-bold inline-flex items-center justify-center text-center leading-tight">
-                      {lang === 'ar' ? 'بدون رقم' : 'No Phone'}
-                    </div>
-                  )}
+                ) : (
+                  /* Stage 2 Expanded: Full Customer Delivery Details */
+                  <>
+                    {/* Customer Contact & Address Card */}
+                    <div className="rounded-2xl bg-surface-container border border-outline-variant/30 p-3 space-y-2 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-bold text-on-surface-variant">
+                            {lang === 'ar'
+                              ? `بيانات العميل · #${selectedTarget.stop.trackingNumber}`
+                              : `Customer · #${selectedTarget.stop.trackingNumber}`}
+                          </p>
+                          <p className="text-sm font-extrabold text-on-surface break-words">
+                            {selectedTarget.label}
+                          </p>
+                        </div>
+                        {selectedTarget.stop.merchantName && (
+                          <span className="shrink-0 text-[10px] font-bold text-on-surface-variant bg-surface-container-high px-2 py-0.5 rounded-lg truncate max-w-[120px]">
+                            {selectedTarget.stop.merchantName}
+                          </span>
+                        )}
+                      </div>
 
-                  {selectedTarget.phone ? (
-                    <a
-                      href={formatWhatsAppUrl(
-                        selectedTarget.phone,
-                        lang === 'ar'
-                          ? `السلام عليكم، أنا مندوب التوصيل بخصوص طلبكم رقم #${selectedTarget.stop.trackingNumber}.`
-                          : `Hello, I am your courier for order #${selectedTarget.stop.trackingNumber}.`
+                      {selectedTarget.address && (
+                        <div className="flex items-start gap-2 text-on-surface-variant">
+                          <MapPin className="w-3.5 h-3.5 shrink-0 mt-0.5 text-primary" />
+                          <span className="leading-snug">
+                            {selectedTarget.address}
+                            {selectedTarget.stop.district &&
+                            !selectedTarget.address.includes(selectedTarget.stop.district)
+                              ? ` — ${selectedTarget.stop.district}`
+                              : ''}
+                          </span>
+                        </div>
                       )}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="min-h-[50px] sm:min-h-[40px] px-1.5 sm:px-2 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-500 border border-emerald-500/35 text-[11px] sm:text-xs font-extrabold inline-flex flex-col sm:flex-row items-center justify-center gap-1 whitespace-nowrap"
-                    >
-                      <MessageCircle className="w-4 h-4 shrink-0" />
-                      <span>{lang === 'ar' ? 'واتساب' : 'WhatsApp'}</span>
-                    </a>
-                  ) : (
-                    <div className="min-h-[50px] sm:min-h-[40px] px-1.5 sm:px-2 py-1.5 rounded-xl bg-surface-container text-on-surface-variant/60 text-[11px] sm:text-xs font-bold inline-flex items-center justify-center">
-                      #{selectedTarget.stop.trackingNumber}
-                    </div>
-                  )}
 
-                  {selectedTarget.hasCoords ? (
-                    <a
-                      href={buildGoogleMapsUrl(
-                        selectedTarget.lat,
-                        selectedTarget.lng,
-                        selectedTarget.address
-                      )}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="min-h-[50px] sm:min-h-[40px] px-1.5 sm:px-2 py-1.5 rounded-xl bg-primary text-on-primary text-[11px] sm:text-xs font-extrabold inline-flex flex-col sm:flex-row items-center justify-center gap-1 text-center leading-tight shadow-md"
-                    >
-                      <ExternalLink className="w-4 h-4 shrink-0" />
-                      <span>{lang === 'ar' ? 'التوجيه للعميل' : 'Navigate'}</span>
-                    </a>
-                  ) : (
-                    <div className="min-h-[50px] sm:min-h-[40px] px-1.5 sm:px-2 py-1.5 rounded-xl bg-surface-container text-on-surface-variant/60 text-[11px] sm:text-xs font-bold inline-flex items-center justify-center text-center leading-tight">
-                      {lang === 'ar' ? 'بدون GPS' : 'No GPS'}
-                    </div>
-                  )}
-                </div>
+                      <div className="space-y-1.5 pt-1.5 border-t border-outline-variant/25">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <Phone className="w-3.5 h-3.5 text-primary shrink-0" />
+                            <span
+                              className="font-telemetry text-xs font-bold text-on-surface truncate"
+                              dir="ltr"
+                            >
+                              {selectedTarget.phone || (lang === 'ar' ? 'غير مسجّل' : 'Not saved')}
+                            </span>
+                          </div>
+                          {selectedTarget.phone && (
+                            <span className="text-[10px] font-bold text-on-surface-variant shrink-0">
+                              {lang === 'ar' ? 'الأساسي' : 'Primary'}
+                            </span>
+                          )}
+                        </div>
 
-                {onQuickFullDelivery && onOpenOutcomeSheet && (
-                  <div className="space-y-1.5 pt-0.5">
-                    <button
-                      type="button"
-                      disabled={Boolean(deliveringStopId)}
-                      onClick={() => onQuickFullDelivery(selectedTarget.stop)}
-                      className="w-full min-h-[46px] px-4 rounded-2xl bg-primary hover:bg-primary-fixed text-on-primary text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-lg shadow-primary/25 cursor-pointer disabled:opacity-60"
-                    >
-                      {isDeliveringThisStop ? (
-                        <Loader2 className="w-4.5 h-4.5 animate-spin" />
+                        {customerAltPhone && (
+                          <div className="flex items-center justify-between gap-2">
+                            <a
+                              href={`tel:${customerAltPhone}`}
+                              className="flex items-center gap-1.5 min-w-0 text-secondary hover:underline"
+                            >
+                              <Phone className="w-3.5 h-3.5 shrink-0" />
+                              <span className="font-telemetry text-xs font-bold truncate" dir="ltr">
+                                {customerAltPhone}
+                              </span>
+                            </a>
+                            <a
+                              href={`tel:${customerAltPhone}`}
+                              className="shrink-0 px-2 py-0.5 rounded-lg bg-secondary/12 text-secondary text-[10px] font-bold"
+                            >
+                              {lang === 'ar' ? 'اتصال بديل' : 'Alt Call'}
+                            </a>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Items Summary, Count & Notes */}
+                    {(hasItemsSummary || hasCustomerNotes || selectedTarget.stop.itemsCount > 0) && (
+                      <div className="rounded-2xl bg-surface-container border border-outline-variant/30 p-3 space-y-1.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 font-extrabold text-on-surface">
+                            <Package className="w-3.5 h-3.5 text-primary shrink-0" />
+                            <span>{lang === 'ar' ? 'محتوى الشحنة' : 'Package Details'}</span>
+                          </span>
+                          <span className="font-telemetry text-[10.5px] font-extrabold px-2 py-0.5 rounded-lg bg-surface-container-high text-on-surface tabular-nums">
+                            {selectedTarget.stop.itemsCount}{' '}
+                            {lang === 'ar' ? 'قطعة' : 'pc(s)'}
+                          </span>
+                        </div>
+                        {hasItemsSummary && (
+                          <p className="text-on-surface-variant leading-snug">
+                            {selectedTarget.stop.itemsSummary}
+                          </p>
+                        )}
+                        {hasCustomerNotes && (
+                          <p className="text-[11px] font-semibold text-secondary bg-secondary/10 border border-secondary/25 rounded-xl px-2.5 py-1.5 leading-snug">
+                            {selectedTarget.stop.notes}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Money Breakdown Card */}
+                    <div className="rounded-2xl bg-surface-container border border-outline-variant/30 p-3 space-y-1.5 text-xs">
+                      <div className="flex items-center gap-1.5 font-extrabold text-on-surface mb-1">
+                        <Receipt className="w-3.5 h-3.5 text-secondary shrink-0" />
+                        <span>{lang === 'ar' ? 'تفصيل الفلوس' : 'Payment Breakdown'}</span>
+                      </div>
+
+                      {selectedTarget.stop.isPrepaid ? (
+                        <div className="flex items-center justify-between font-bold text-primary">
+                          <span>{lang === 'ar' ? 'حالة الدفع' : 'Payment Status'}</span>
+                          <span className="font-telemetry tabular-nums">
+                            {lang === 'ar'
+                              ? `مدفوع مسبقاً (0 ${displayCurrency})`
+                              : `Prepaid (0 ${displayCurrency})`}
+                          </span>
+                        </div>
                       ) : (
-                        <CheckCircle2 className="w-4.5 h-4.5" />
+                        <>
+                          {stopOrderValueDisplay !== null && (
+                            <div className="flex items-center justify-between text-on-surface-variant font-semibold">
+                              <span>{lang === 'ar' ? 'قيمة الأوردر' : 'Order Value'}</span>
+                              <span className="font-telemetry tabular-nums">
+                                {formatMoney(stopOrderValueDisplay)} {displayCurrency}
+                              </span>
+                            </div>
+                          )}
+                          {stopShippingFee > 0 && (
+                            <div className="flex items-center justify-between text-on-surface-variant font-semibold">
+                              <span>{lang === 'ar' ? 'التوصيل' : 'Delivery Fee'}</span>
+                              <span className="font-telemetry tabular-nums">
+                                {formatMoney(stopShippingFee)} {displayCurrency}
+                              </span>
+                            </div>
+                          )}
+                          <div className="flex items-center justify-between pt-1.5 border-t border-outline-variant/25 text-sm font-extrabold text-secondary">
+                            <span>
+                              {lang === 'ar' ? 'الإجمالي المطلوب' : 'Total to Collect'}
+                            </span>
+                            <span className="font-telemetry tabular-nums">
+                              {formatMoney(stopTotalDueDisplay)} {displayCurrency}
+                            </span>
+                          </div>
+                        </>
                       )}
-                      <span>{lang === 'ar' ? 'تم التسليم بالكامل' : 'Delivered in Full'}</span>
-                    </button>
-
-                    <div className="grid grid-cols-2 gap-1.5 sm:gap-2">
-                      <button
-                        type="button"
-                        disabled={Boolean(deliveringStopId)}
-                        onClick={() =>
-                          onOpenOutcomeSheet(selectedTarget.stop.shipmentTask, 'partial_return')
-                        }
-                        className="min-h-[48px] sm:min-h-[40px] px-2 py-1.5 rounded-xl bg-secondary/14 hover:bg-secondary/22 text-secondary border border-secondary/35 text-[11px] sm:text-xs font-extrabold inline-flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 text-center leading-tight cursor-pointer disabled:opacity-50"
-                      >
-                        <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
-                        <span>{lang === 'ar' ? 'تسليم جزئي' : 'Partial Delivery'}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={Boolean(deliveringStopId)}
-                        onClick={() =>
-                          onOpenOutcomeSheet(selectedTarget.stop.shipmentTask, 'full_return')
-                        }
-                        className="min-h-[48px] sm:min-h-[40px] px-2 py-1.5 rounded-xl bg-tertiary/12 hover:bg-tertiary/20 text-tertiary border border-tertiary/35 text-[11px] sm:text-xs font-extrabold inline-flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 text-center leading-tight cursor-pointer disabled:opacity-50"
-                      >
-                        <XCircle className="w-3.5 h-3.5 shrink-0" />
-                        <span>{lang === 'ar' ? 'رفض الاستلام' : 'Refused'}</span>
-                      </button>
                     </div>
-                  </div>
+
+                    {/* Call & WhatsApp Row */}
+                    <div className="grid grid-cols-2 gap-2">
+                      {selectedTarget.phone ? (
+                        <a
+                          href={`tel:${selectedTarget.phone}`}
+                          className="min-h-[42px] px-2.5 py-2 rounded-xl bg-primary/14 hover:bg-primary/22 text-primary border border-primary/30 text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
+                        >
+                          <Phone className="w-4 h-4 shrink-0" />
+                          <span>{lang === 'ar' ? 'اتصال بالعميل' : 'Call Customer'}</span>
+                        </a>
+                      ) : (
+                        <div className="min-h-[42px] px-2.5 py-2 rounded-xl bg-surface-container text-on-surface-variant/60 text-xs font-bold inline-flex items-center justify-center">
+                          {lang === 'ar' ? 'بدون رقم' : 'No Phone'}
+                        </div>
+                      )}
+
+                      {whatsAppUrl ? (
+                        <a
+                          href={whatsAppUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[42px] px-2.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-500 border border-emerald-500/35 text-xs font-extrabold inline-flex items-center justify-center gap-1.5"
+                        >
+                          <MessageCircle className="w-4 h-4 shrink-0" />
+                          <span>{lang === 'ar' ? 'واتساب' : 'WhatsApp'}</span>
+                        </a>
+                      ) : (
+                        <div className="min-h-[42px] px-2.5 py-2 rounded-xl bg-surface-container text-on-surface-variant/60 text-xs font-bold inline-flex items-center justify-center">
+                          {lang === 'ar' ? 'بدون واتساب' : 'No WhatsApp'}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Two Routing Buttons */}
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={!selectedTarget.hasCoords}
+                        onClick={handleInAppRoute}
+                        className="min-h-[42px] px-2.5 py-2 rounded-xl bg-sky-500/14 hover:bg-sky-500/22 text-sky-400 border border-sky-500/35 text-[11px] sm:text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45"
+                      >
+                        <Route className="w-4 h-4 shrink-0" />
+                        <span>{lang === 'ar' ? 'مسار داخل التطبيق' : 'In-App Route'}</span>
+                      </button>
+
+                      {selectedTarget.hasCoords ? (
+                        <a
+                          href={googleMapsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[42px] px-2.5 py-2 rounded-xl bg-secondary text-white text-[11px] sm:text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm"
+                        >
+                          <ExternalLink className="w-4 h-4 shrink-0" />
+                          <span>{lang === 'ar' ? 'خرائط Google' : 'Google Maps'}</span>
+                        </a>
+                      ) : (
+                        <div className="min-h-[42px] px-2.5 py-2 rounded-xl bg-surface-container text-on-surface-variant/60 text-[11px] font-bold inline-flex items-center justify-center">
+                          {lang === 'ar' ? 'بدون GPS' : 'No GPS'}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Delivery Outcome Buttons */}
+                    {onQuickFullDelivery && onOpenOutcomeSheet && (
+                      <div className="space-y-1.5 pt-1 border-t border-outline-variant/25">
+                        <button
+                          type="button"
+                          disabled={Boolean(deliveringStopId)}
+                          onClick={() => onQuickFullDelivery(selectedTarget.stop)}
+                          className="w-full min-h-[44px] px-4 rounded-2xl bg-primary hover:bg-primary-fixed text-on-primary text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-lg shadow-primary/25 cursor-pointer disabled:opacity-60"
+                        >
+                          {isDeliveringThisStop ? (
+                            <Loader2 className="w-4.5 h-4.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="w-4.5 h-4.5" />
+                          )}
+                          <span>{lang === 'ar' ? 'تسليم كامل' : 'Full Delivery'}</span>
+                        </button>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            disabled={Boolean(deliveringStopId)}
+                            onClick={() =>
+                              onOpenOutcomeSheet(selectedTarget.stop.shipmentTask, 'partial_return')
+                            }
+                            className="min-h-[42px] px-2 py-1.5 rounded-xl bg-secondary/14 hover:bg-secondary/22 text-secondary border border-secondary/35 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
+                            <span>{lang === 'ar' ? 'جزئي' : 'Partial'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={Boolean(deliveringStopId)}
+                            onClick={() =>
+                              onOpenOutcomeSheet(selectedTarget.stop.shipmentTask, 'full_return')
+                            }
+                            className="min-h-[42px] px-2 py-1.5 rounded-xl bg-tertiary/12 hover:bg-tertiary/20 text-tertiary border border-tertiary/35 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <XCircle className="w-3.5 h-3.5 shrink-0" />
+                            <span>{lang === 'ar' ? 'رفض' : 'Refused'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             )}
