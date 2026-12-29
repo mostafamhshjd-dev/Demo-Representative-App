@@ -852,12 +852,14 @@ export const webstackApi = {
       body: payload,
     }),
 
+  getPendingReturns: () =>
+    apiRequest('/courier/pending_returns.php', {
+      method: 'GET',
+    }),
+
   requestMerchantReturnDelivery: (payload) =>
-    apiRequest('/courier/return_batch_deliver.php', {
+    apiRequest('/courier/request_return_handoff.php', {
       method: 'POST',
-      body: {
-        action: 'request_return_handoff',
-        ...payload,
-      },
+      body: payload,
     }),
 };

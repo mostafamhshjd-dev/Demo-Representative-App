@@ -71,6 +71,8 @@ declare module '../config/api.js' {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     deliverMerchantReturnBatch: (payload: Record<string, unknown>) => Promise<any>;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    getPendingReturns: () => Promise<any>;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     requestMerchantReturnDelivery: (payload: Record<string, unknown>) => Promise<any>;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     confirmTransfer: (payload: Record<string, unknown>) => Promise<any>;

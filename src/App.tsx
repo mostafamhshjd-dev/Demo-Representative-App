@@ -63,8 +63,10 @@ import {
   normalizeWalletResponse,
 } from './utils/deliveryAdapters';
 import {
+  applyPendingKeysToGroups,
   buildMerchantReturnGroups,
   getMerchantReturnGroupPendingKeys,
+  normalizePendingReturnsResponse,
 } from './utils/merchantReturns';
 import { t } from './i18n/translations';
 import { AppHeader } from './components/AppHeader';
@@ -326,6 +328,10 @@ export default function App() {
   const [pendingMerchantReturnKeys, setPendingMerchantReturnKeys] = useState<Set<string>>(
     () => new Set()
   );
+  const [serverPendingReturnGroups, setServerPendingReturnGroups] = useState<MerchantReturnGroup[]>(
+    []
+  );
+  const [pendingReturnsLoaded, setPendingReturnsLoaded] = useState(false);
   const [requestingMerchantReturnKey, setRequestingMerchantReturnKey] = useState<string | null>(
     null
   );
@@ -365,6 +371,8 @@ export default function App() {
   const dispatchRespondInFlightRef = useRef<boolean>(false);
   const routePickupInFlightRef = useRef<boolean>(false);
   const activeRouteInFlightRef = useRef<boolean>(false);
+  const pendingReturnsInFlightRef = useRef<boolean>(false);
+  const isSingleMapRef = useRef<boolean>(false);
   const dismissedOfferIdsRef = useRef<Set<string>>(new Set());
   const alertedOfferIdsRef = useRef<Set<string>>(new Set());
   const currentlyShownOfferIdRef = useRef<string | null>(null);
@@ -1031,6 +1039,60 @@ export default function App() {
     }
   }, []);
 
+  // Load pending merchant returns from GET /courier/pending_returns.php (strictly single_map)
+  const loadPendingReturns = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (!isSingleMapRef.current) return;
+      if (pendingReturnsInFlightRef.current) return;
+      pendingReturnsInFlightRef.current = true;
+      try {
+        const raw = await webstackApi.getPendingReturns();
+        const groups = normalizePendingReturnsResponse(raw);
+        setServerPendingReturnGroups(groups);
+        setPendingReturnsLoaded(true);
+
+        // Prune local optimistic pending keys that the server no longer returns
+        // (i.e. merchant has confirmed receipt on the server).
+        const activeServerKeys = new Set<string>();
+        groups.forEach((g) => {
+          getMerchantReturnGroupPendingKeys(g).forEach((k) => activeServerKeys.add(k));
+        });
+        setPendingMerchantReturnKeys((prev) => {
+          if (prev.size === 0) return prev;
+          let changed = false;
+          const next = new Set<string>();
+          prev.forEach((k) => {
+            if (activeServerKeys.has(k)) {
+              next.add(k);
+            } else {
+              changed = true;
+            }
+          });
+          if (!changed) return prev;
+          try {
+            const storageKey = `ws_pending_merchant_returns_${tenantSlug || 'default'}_${courierRef.current.id || 'anon'}`;
+            localStorage.setItem(storageKey, JSON.stringify(Array.from(next)));
+          } catch {
+            // Ignore storage errors
+          }
+          return next;
+        });
+      } catch (err) {
+        if (!options?.silent && (err as { status?: number })?.status !== 401 && !isEndpointUnavailableError(err)) {
+          notify(
+            lang === 'ar'
+              ? 'تعذر تحديث قائمة المرتجعات للتاجر'
+              : 'Could not refresh merchant returns',
+            'error'
+          );
+        }
+      } finally {
+        pendingReturnsInFlightRef.current = false;
+      }
+    },
+    [lang, notify, tenantSlug]
+  );
+
   // Smart Auto-Sync:
   // - Initial load on sign in (only when document is visible; otherwise deferred until return)
   // - Polling interval controlled by COURIER_POLL_SECONDS (default 60s; 15s on VPS)
@@ -1053,6 +1115,9 @@ export default function App() {
       lastSyncAtRef.current = Date.now();
       loadTasks(options);
       loadCustody(options);
+      if (isSingleMapRef.current) {
+        void loadPendingReturns({ silent: true });
+      }
     };
 
     const stopPolling = () => {
@@ -1156,12 +1221,15 @@ export default function App() {
       if (source === 'custody') {
         loadTasks({ silent: true });
         loadCustody();
+        if (isSingleMapRef.current) {
+          void loadPendingReturns({ silent: true });
+        }
       } else {
         loadTasks();
         loadCustody({ silent: true });
       }
     },
-    [loadTasks, loadCustody]
+    [loadTasks, loadCustody, loadPendingReturns]
   );
 
   // Always-on silent Background Geolocation service:
@@ -1540,6 +1608,9 @@ export default function App() {
       if (dispatchActiveRef.current) {
         loadActiveRoute({ silent: true });
       }
+      if (isSingleMapRef.current && (payloadWithGps.status === 'full_return' || payloadWithGps.status === 'partial_return')) {
+        void loadPendingReturns({ silent: true });
+      }
     } catch (err) {
       const msg =
         err instanceof Error && err.message
@@ -1710,6 +1781,7 @@ export default function App() {
     [tenantBranding, courier]
   );
   const isSingleMapDelivery = tenantCaps.branchMode === 'single_map';
+  isSingleMapRef.current = isSingleMapDelivery;
   dispatchActiveRef.current = isSingleMapDelivery || tenantCaps.instantDispatchActive;
 
   // Land automatically on «الطلبات» (route) for single_map
@@ -1724,13 +1796,14 @@ export default function App() {
     }
   }, [isAuthenticated, isSingleMapDelivery, tenantCaps.instantDispatchActive]);
 
-  // Initial load of single_map Wallet, Shifts & Custody silently when entering single_map
+  // Initial load of single_map Wallet, Shifts, Custody & Pending Returns silently when entering single_map
   useEffect(() => {
     if (!isAuthenticated || !isSingleMapDelivery) return;
     void loadWallet({ silent: true });
     void loadShifts({ silent: true });
     void loadCustody({ silent: true });
-  }, [isAuthenticated, isSingleMapDelivery, loadWallet, loadShifts, loadCustody]);
+    void loadPendingReturns({ silent: true });
+  }, [isAuthenticated, isSingleMapDelivery, loadWallet, loadShifts, loadCustody, loadPendingReturns]);
 
   // Persist pending merchant return confirmation keys strictly for single_map
   const pendingMerchantReturnStorageKey = useMemo(
@@ -1759,6 +1832,9 @@ export default function App() {
 
   const singleMapMerchantReturnGroups = useMemo(() => {
     if (!isSingleMapDelivery) return [] as MerchantReturnGroup[];
+    if (pendingReturnsLoaded) {
+      return applyPendingKeysToGroups(serverPendingReturnGroups, pendingMerchantReturnKeys);
+    }
     return buildMerchantReturnGroups({
       merchantReturnBatches,
       custodyParcels: custody.pendingParcels,
@@ -1768,6 +1844,8 @@ export default function App() {
     });
   }, [
     isSingleMapDelivery,
+    pendingReturnsLoaded,
+    serverPendingReturnGroups,
     merchantReturnBatches,
     custody.pendingParcels,
     tasks,
@@ -1794,7 +1872,6 @@ export default function App() {
         );
 
         await webstackApi.requestMerchantReturnDelivery({
-          action: 'request_return_handoff',
           courier_user_id: courier.id,
           merchant_id: group.merchantId,
           merchant_name: group.merchantName,
@@ -1828,6 +1905,7 @@ export default function App() {
             : 'Return handover request sent — awaiting merchant confirmation',
           'success'
         );
+        void loadPendingReturns({ silent: true });
         void loadCustody({ silent: true, queueIfBusy: true });
         void loadTasks({ silent: true, queueIfBusy: true });
         void loadActiveRoute({ silent: true });
@@ -1852,6 +1930,7 @@ export default function App() {
       pendingMerchantReturnStorageKey,
       lang,
       notify,
+      loadPendingReturns,
       loadCustody,
       loadTasks,
       loadActiveRoute,
@@ -2681,8 +2760,9 @@ export default function App() {
     void loadTasks({ silent: true, queueIfBusy: true });
     if (isSingleMapDelivery) {
       void loadCustody({ silent: true, queueIfBusy: true });
+      void loadPendingReturns({ silent: true });
     }
-  }, [loadActiveRoute, loadTasks, loadCustody, isSingleMapDelivery]);
+  }, [loadActiveRoute, loadTasks, loadCustody, loadPendingReturns, isSingleMapDelivery]);
 
   const handleOpenTaskOnMap = useCallback(
     (task: ShipmentTask) => {

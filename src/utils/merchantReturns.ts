@@ -547,3 +547,456 @@ export function buildMerchantReturnGroups(params: {
     return a.merchantName.localeCompare(b.merchantName, 'ar');
   });
 }
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type AnyRecord = Record<string, any>;
+
+function pickStr(...values: unknown[]): string {
+  for (const val of values) {
+    if (typeof val === 'string' && val.trim() !== '') return val.trim();
+    if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+  }
+  return '';
+}
+
+function toNum(value: unknown, fallback = 0): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const n = Number(value);
+    if (Number.isFinite(n)) return n;
+  }
+  return fallback;
+}
+
+function toOptNum(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const n = Number(value);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+function resolveServerHandoffStatus(record: AnyRecord): MerchantReturnHandoffStatus {
+  const explicit = pickStr(
+    record.handoff_status,
+    record.return_handoff_status,
+    record.merchant_confirm_status,
+    record.return_status,
+    record.confirmation_status
+  ).toLowerCase();
+  const statusText = pickStr(record.status, record.batch_status, record.shipment_status).toLowerCase();
+  const labelText = pickStr(
+    record.status_label,
+    record.status_name_ar,
+    record.status_ar,
+    record.handoff_status_label
+  ).toLowerCase();
+
+  if (
+    record.merchant_confirmed === true ||
+    record.merchant_confirmed === 1 ||
+    record.merchant_confirmed === '1' ||
+    record.returned_to_merchant === true ||
+    record.returned_to_merchant === 1 ||
+    explicit === 'confirmed' ||
+    explicit === 'merchant_confirmed' ||
+    explicit === 'delivered_to_merchant' ||
+    explicit === 'handed_over_to_merchant' ||
+    isConfirmedStatusText(statusText)
+  ) {
+    return 'confirmed';
+  }
+
+  if (
+    record.pending_merchant_confirm === true ||
+    record.pending_merchant_confirm === 1 ||
+    record.pending_merchant_confirm === '1' ||
+    record.awaiting_merchant_confirm === true ||
+    record.awaiting_merchant_confirm === 1 ||
+    record.awaiting_merchant_confirm === '1' ||
+    record.awaiting_merchant_confirmation === true ||
+    record.awaiting_merchant_confirmation === 1 ||
+    record.return_requested === true ||
+    record.return_requested === 1 ||
+    isPendingMerchantConfirmText(explicit || statusText, labelText)
+  ) {
+    return 'pending_merchant_confirm';
+  }
+
+  return 'in_custody';
+}
+
+function extractMerchantFields(obj: AnyRecord): {
+  merchantId?: string;
+  merchantName: string;
+  merchantPhone?: string;
+  merchantAddress?: string;
+  lat: number | null;
+  lng: number | null;
+} {
+  const m = obj.merchant && typeof obj.merchant === 'object' ? (obj.merchant as AnyRecord) : {};
+  const c = obj.coords && typeof obj.coords === 'object' ? (obj.coords as AnyRecord) : {};
+  const mc = m.coords && typeof m.coords === 'object' ? (m.coords as AnyRecord) : {};
+
+  const merchantId =
+    pickStr(obj.merchant_id, obj.store_id, obj.sender_id, m.id, m.merchant_id) || undefined;
+  const merchantName =
+    pickStr(
+      obj.merchant_name,
+      obj.store_name,
+      obj.shop_name,
+      obj.business_name,
+      obj.sender_name,
+      m.name,
+      m.store_name,
+      m.company_name
+    ) || 'تاجر غير محدد';
+  const merchantPhone =
+    pickStr(
+      obj.merchant_phone,
+      obj.store_phone,
+      obj.sender_phone,
+      obj.pickup_phone,
+      obj.contact_phone,
+      obj.phone,
+      obj.mobile,
+      m.phone,
+      m.mobile
+    ) || undefined;
+  const merchantAddress =
+    pickStr(
+      obj.merchant_address,
+      obj.store_address,
+      obj.return_address,
+      obj.pickup_address,
+      obj.sender_address,
+      obj.address,
+      m.address
+    ) || undefined;
+
+  const rawLat = toOptNum(
+    obj.merchant_lat ??
+      obj.store_lat ??
+      obj.pickup_lat ??
+      obj.sender_lat ??
+      obj.lat ??
+      obj.latitude ??
+      m.lat ??
+      m.latitude ??
+      c.lat ??
+      mc.lat
+  );
+  const rawLng = toOptNum(
+    obj.merchant_lng ??
+      obj.store_lng ??
+      obj.pickup_lng ??
+      obj.sender_lng ??
+      obj.lng ??
+      obj.lon ??
+      obj.longitude ??
+      m.lng ??
+      m.lon ??
+      m.longitude ??
+      c.lng ??
+      c.lon ??
+      mc.lng ??
+      mc.lon
+  );
+
+  return {
+    merchantId,
+    merchantName,
+    merchantPhone,
+    merchantAddress,
+    lat: isValidCoordPair(rawLat, rawLng) ? rawLat : null,
+    lng: isValidCoordPair(rawLat, rawLng) ? rawLng : null,
+  };
+}
+
+function getNestedShipmentArray(group: AnyRecord): AnyRecord[] | null {
+  const candidates = [
+    group.shipments,
+    group.returns,
+    group.pending_returns,
+    group.return_shipments,
+    group.orders,
+    group.waybills,
+    group.items,
+  ];
+  for (const c of candidates) {
+    if (Array.isArray(c)) return c.filter((x): x is AnyRecord => Boolean(x && typeof x === 'object'));
+  }
+  return null;
+}
+
+/**
+ * Normalizes GET api/v1/courier/pending_returns.php into merchant-grouped returns.
+ * Supports both merchant-grouped responses (merchants/groups/batches with nested shipments)
+ * and flat lists of return shipments. Never drops items marked pending_merchant_confirm.
+ */
+export function normalizePendingReturnsResponse(raw: unknown): MerchantReturnGroup[] {
+  if (!raw || typeof raw !== 'object') return [];
+  const root = raw as AnyRecord;
+  const data = root.data ?? root;
+
+  const rawListCandidates: unknown[] = [
+    Array.isArray(data) ? data : null,
+    data?.merchants,
+    data?.groups,
+    data?.merchant_groups,
+    data?.return_groups,
+    data?.merchant_returns,
+    data?.batches,
+    data?.return_batches,
+    data?.shipments,
+    data?.pending_returns,
+    data?.returns,
+    data?.items,
+    root.merchants,
+    root.groups,
+    root.merchant_returns,
+    root.pending_returns,
+    root.returns,
+    root.shipments,
+  ];
+
+  const list = rawListCandidates.find((x): x is unknown[] => Array.isArray(x)) ?? [];
+  if (list.length === 0) return [];
+
+  const groupsMap = new Map<string, MerchantReturnGroup>();
+
+  const pushToGroup = (
+    merchant: ReturnType<typeof extractMerchantFields>,
+    item: MerchantReturnGroupItem
+  ) => {
+    const groupKey = merchant.merchantId
+      ? `merchant-id:${merchant.merchantId}`
+      : `merchant-name:${merchant.merchantName.toLowerCase()}`;
+
+    const existing = groupsMap.get(groupKey);
+    if (existing) {
+      if (existing.items.some((i) => i.key === item.key)) {
+        existing.items = existing.items.map((i) =>
+          i.key === item.key
+            ? {
+                ...i,
+                returnHandoffStatus:
+                  i.returnHandoffStatus === 'pending_merchant_confirm' ||
+                  item.returnHandoffStatus === 'pending_merchant_confirm'
+                    ? 'pending_merchant_confirm'
+                    : 'in_custody',
+                shipmentId: i.shipmentId || item.shipmentId,
+                batchId: i.batchId || item.batchId,
+                pieces: Math.max(i.pieces, item.pieces),
+              }
+            : i
+        );
+      } else {
+        existing.items.push(item);
+        existing.totalPieces += item.pieces;
+      }
+      if (item.batchId && !existing.batchIds.includes(item.batchId)) {
+        existing.batchIds.push(item.batchId);
+      }
+      if (!existing.merchantPhone && merchant.merchantPhone) {
+        existing.merchantPhone = merchant.merchantPhone;
+      }
+      if (!existing.merchantAddress && merchant.merchantAddress) {
+        existing.merchantAddress = merchant.merchantAddress;
+      }
+      if (!isValidCoordPair(existing.lat, existing.lng) && isValidCoordPair(merchant.lat, merchant.lng)) {
+        existing.lat = merchant.lat;
+        existing.lng = merchant.lng;
+      }
+      return;
+    }
+
+    groupsMap.set(groupKey, {
+      groupKey,
+      merchantId: merchant.merchantId,
+      merchantName: merchant.merchantName,
+      merchantPhone: merchant.merchantPhone,
+      merchantAddress: merchant.merchantAddress,
+      lat: merchant.lat,
+      lng: merchant.lng,
+      batchIds: item.batchId ? [item.batchId] : [],
+      items: [item],
+      totalPieces: item.pieces,
+      allPendingConfirm: false,
+      anyPendingConfirm: false,
+    });
+  };
+
+  const buildItem = (
+    entry: AnyRecord,
+    idx: number,
+    parentBatchId?: string,
+    parentHandoff?: MerchantReturnHandoffStatus
+  ): MerchantReturnGroupItem | null => {
+    const handoffStatus =
+      resolveServerHandoffStatus(entry) === 'confirmed'
+        ? 'confirmed'
+        : resolveServerHandoffStatus(entry) === 'pending_merchant_confirm' ||
+            parentHandoff === 'pending_merchant_confirm'
+          ? 'pending_merchant_confirm'
+          : 'in_custody';
+
+    if (handoffStatus === 'confirmed') return null;
+
+    const shipmentId =
+      pickStr(entry.shipment_id, entry.order_id, entry.id) || undefined;
+    const batchId =
+      pickStr(entry.batch_id, entry.return_batch_id, parentBatchId) || undefined;
+    const trackingNumber = pickStr(
+      entry.tracking_number,
+      entry.waybill_number,
+      entry.waybill,
+      entry.awb,
+      entry.code,
+      shipmentId ? `SH-${shipmentId}` : `RET-${idx + 1}`
+    )
+      .replace(/^#/, '')
+      .replace(/-R$/i, '');
+
+    const rawType = pickStr(
+      entry.return_type,
+      entry.type,
+      entry.parcel_type,
+      entry.outcome,
+      entry.status,
+      entry.status_label
+    );
+    const returnType: 'full_return' | 'partial_return' =
+      detectReturnTypeFromStatus(rawType, pickStr(entry.reason, entry.status_label)) ===
+      'partial_return'
+        ? 'partial_return'
+        : 'full_return';
+
+    const pieces = Math.max(
+      1,
+      toNum(
+        entry.returned_pieces ??
+          entry.return_pieces ??
+          entry.pieces ??
+          entry.items_count ??
+          entry.quantity,
+        1
+      )
+    );
+
+    const key = normalizeKey(trackingNumber) || (shipmentId ? `ID:${shipmentId}` : `IDX:${idx}`);
+
+    return {
+      key,
+      shipmentId,
+      batchId,
+      trackingNumber,
+      returnType,
+      pieces,
+      customerName:
+        pickStr(entry.customer_name, entry.recipient_name, entry.receiver_name) || undefined,
+      summary:
+        pickStr(
+          entry.items_summary,
+          entry.return_reason,
+          entry.reason,
+          entry.notes,
+          entry.description,
+          entry.summary
+        ) || undefined,
+      status: pickStr(entry.status, entry.handoff_status, entry.return_handoff_status) || undefined,
+      statusLabel:
+        pickStr(entry.status_label, entry.status_name_ar, entry.status_ar) || undefined,
+      returnHandoffStatus: handoffStatus,
+    };
+  };
+
+  list.forEach((rawEntry, idx) => {
+    if (!rawEntry || typeof rawEntry !== 'object') return;
+    const entry = rawEntry as AnyRecord;
+    const nested = getNestedShipmentArray(entry);
+    const merchant = extractMerchantFields(entry);
+
+    if (nested) {
+      const parentHandoff = resolveServerHandoffStatus(entry);
+      if (parentHandoff === 'confirmed') return;
+      const parentBatchId = pickStr(entry.batch_id, entry.return_batch_id) || undefined;
+      nested.forEach((sub, sIdx) => {
+        const subMerchant = extractMerchantFields({
+          ...sub,
+          merchant_id: sub.merchant_id ?? merchant.merchantId,
+          merchant_name: sub.merchant_name ?? merchant.merchantName,
+          merchant_phone: sub.merchant_phone ?? merchant.merchantPhone,
+          merchant_address: sub.merchant_address ?? merchant.merchantAddress,
+          merchant_lat: sub.merchant_lat ?? merchant.lat,
+          merchant_lng: sub.merchant_lng ?? merchant.lng,
+        });
+        const item = buildItem(sub, sIdx, parentBatchId, parentHandoff);
+        if (item) pushToGroup(subMerchant, item);
+      });
+      return;
+    }
+
+    const item = buildItem(entry, idx);
+    if (item) pushToGroup(merchant, item);
+  });
+
+  return Array.from(groupsMap.values())
+    .map((group) => {
+      const pendingCount = group.items.filter(
+        (i) => i.returnHandoffStatus === 'pending_merchant_confirm'
+      ).length;
+      return {
+        ...group,
+        allPendingConfirm: group.items.length > 0 && pendingCount === group.items.length,
+        anyPendingConfirm: pendingCount > 0,
+      };
+    })
+    .sort((a, b) => {
+      if (a.allPendingConfirm !== b.allPendingConfirm) {
+        return a.allPendingConfirm ? 1 : -1;
+      }
+      return a.merchantName.localeCompare(b.merchantName, 'ar');
+    });
+}
+
+/**
+ * Overlays locally confirmed pending-request keys onto server groups so the
+ * «بانتظار تأكيد التاجر» badge flips immediately after POST request_return_handoff.php.
+ * Never adds items that the server no longer returns.
+ */
+export function applyPendingKeysToGroups(
+  groups: MerchantReturnGroup[],
+  pendingConfirmKeys: Set<string>
+): MerchantReturnGroup[] {
+  if (pendingConfirmKeys.size === 0) return groups;
+  return groups
+    .map((group) => {
+      const items = group.items.map((item) => {
+        if (item.returnHandoffStatus === 'pending_merchant_confirm') return item;
+        if (isItemKeyInPendingSet(item, pendingConfirmKeys)) {
+          return {
+            ...item,
+            returnHandoffStatus: 'pending_merchant_confirm' as const,
+          };
+        }
+        return item;
+      });
+      const pendingCount = items.filter(
+        (i) => i.returnHandoffStatus === 'pending_merchant_confirm'
+      ).length;
+      return {
+        ...group,
+        items,
+        allPendingConfirm: items.length > 0 && pendingCount === items.length,
+        anyPendingConfirm: pendingCount > 0,
+      };
+    })
+    .sort((a, b) => {
+      if (a.allPendingConfirm !== b.allPendingConfirm) {
+        return a.allPendingConfirm ? 1 : -1;
+      }
+      return a.merchantName.localeCompare(b.merchantName, 'ar');
+    });
+}
