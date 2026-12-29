@@ -17,6 +17,7 @@ import {
   PackageCheck,
   Phone,
   RefreshCw,
+  RotateCcw,
   Route,
   Store,
   User,
@@ -31,8 +32,10 @@ import {
   FinancialRoutingMode,
   GeoPoint,
   Language,
+  MerchantReturnGroup,
   ShipmentTask,
 } from '../types/courier';
+import { MerchantReturnsSection } from '../components/MerchantReturnsSection';
 import { buildGoogleMapsUrl, formatDistance, formatWhatsAppUrl } from '../utils/geo';
 import { formatMoney } from '../utils/formatMoney';
 import { isTodayLocalDateString } from '../utils/deliveryAdapters';
@@ -55,6 +58,9 @@ interface DeliveryOrdersScreenProps {
   confirmingPickupStopId?: string | null;
   deliveringStopId?: string | null;
   pickedUpStopIds?: Set<string>;
+  merchantReturnGroups?: MerchantReturnGroup[];
+  requestingMerchantReturnKey?: string | null;
+  onRequestMerchantReturn?: (group: MerchantReturnGroup) => void;
   onRefresh: () => void;
   onOpenOnMap: (stop: ActiveRouteStop) => void;
   onOpenMerchantOnMap: (stop: ActiveRouteStop) => void;
@@ -79,6 +85,7 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
   route,
   directTasks,
   currencySymbol,
+  courierLocation,
   lang,
   isOnline,
   loading,
@@ -87,6 +94,9 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
   confirmingPickupStopId = null,
   deliveringStopId = null,
   pickedUpStopIds,
+  merchantReturnGroups = [],
+  requestingMerchantReturnKey = null,
+  onRequestMerchantReturn,
   onRefresh,
   onOpenOnMap,
   onOpenMerchantOnMap,
@@ -94,6 +104,7 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
   onQuickFullDelivery,
   onOpenOutcomeSheet,
 }) => {
+  const [sectionTab, setSectionTab] = useState<'active' | 'merchant_returns'>('active');
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [outOfPocketChecked, setOutOfPocketChecked] = useState<Record<string, boolean>>({});
   const [outOfPocketAmount, setOutOfPocketAmount] = useState<Record<string, string>>({});
@@ -129,6 +140,7 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
   }, [todayStops]);
 
   const activeRemainingCount = todayStops.filter((s) => !s.isCompleted).length;
+  const merchantReturnCount = merchantReturnGroups.reduce((sum, g) => sum + g.items.length, 0);
   const activeCodTotal = todayStops
     .filter((s) => !s.isCompleted && !s.isPrepaid)
     .reduce((sum, s) => sum + s.codAmount, 0);
@@ -246,8 +258,72 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
         </div>
       </section>
 
-      {/* Loading Skeleton */}
-      {loading && todayStops.length === 0 ? (
+      {/* Section Toggle: Active Orders | Returns to Merchant (single_map ONLY) */}
+      <div
+        role="tablist"
+        aria-label={lang === 'ar' ? 'أقسام الطلبات' : 'Order Sections'}
+        className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-surface-container-low border border-outline-variant/35 shadow-sm"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={sectionTab === 'active'}
+          onClick={() => setSectionTab('active')}
+          className={`min-h-[42px] px-2.5 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+            sectionTab === 'active'
+              ? 'bg-primary text-on-primary shadow-sm'
+              : 'text-on-surface-variant hover:text-on-surface'
+          }`}
+        >
+          <Route className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">{lang === 'ar' ? 'الطلبات النشطة' : 'Active Orders'}</span>
+          <span
+            className={`min-w-[20px] h-5 px-1.5 rounded-full text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums ${
+              sectionTab === 'active'
+                ? 'bg-white/20 text-on-primary'
+                : 'bg-surface-container-high text-on-surface'
+            }`}
+          >
+            {activeRemainingCount}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={sectionTab === 'merchant_returns'}
+          onClick={() => setSectionTab('merchant_returns')}
+          className={`min-h-[42px] px-2.5 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+            sectionTab === 'merchant_returns'
+              ? 'bg-secondary text-white shadow-sm'
+              : 'text-on-surface-variant hover:text-on-surface'
+          }`}
+        >
+          <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">{lang === 'ar' ? 'مرتجعات للتاجر' : 'Merchant Returns'}</span>
+          {merchantReturnCount > 0 && (
+            <span
+              className={`min-w-[20px] h-5 px-1.5 rounded-full text-[10px] font-extrabold inline-flex items-center justify-center tabular-nums ${
+                sectionTab === 'merchant_returns'
+                  ? 'bg-white/25 text-white'
+                  : 'bg-secondary text-white'
+              }`}
+            >
+              {merchantReturnCount}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {sectionTab === 'merchant_returns' ? (
+        <MerchantReturnsSection
+          groups={merchantReturnGroups}
+          courierLocation={courierLocation}
+          lang={lang}
+          requestingGroupKey={requestingMerchantReturnKey}
+          onRequestMerchantReturn={(group) => onRequestMerchantReturn?.(group)}
+        />
+      ) : loading && todayStops.length === 0 ? (
         <div className="space-y-3">
           {[1, 2].map((n) => (
             <div

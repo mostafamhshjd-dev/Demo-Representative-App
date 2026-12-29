@@ -14,10 +14,17 @@ import {
   Store,
   Wallet,
 } from 'lucide-react';
-import { CustodyParcel, CustodySummary, Language } from '../types/courier';
+import {
+  CustodyParcel,
+  CustodySummary,
+  GeoPoint,
+  Language,
+  MerchantReturnGroup,
+} from '../types/courier';
 import { t } from '../i18n/translations';
 import { BarcodeModal } from '../components/BarcodeModal';
 import { PullToRefresh } from '../components/PullToRefresh';
+import { MerchantReturnsSection } from '../components/MerchantReturnsSection';
 
 interface CustodyScreenProps {
   custody: CustodySummary;
@@ -25,6 +32,11 @@ interface CustodyScreenProps {
   lang: Language;
   loading: boolean;
   refreshCooldown?: boolean;
+  singleMapMode?: boolean;
+  courierLocation?: GeoPoint;
+  merchantReturnGroups?: MerchantReturnGroup[];
+  requestingMerchantReturnKey?: string | null;
+  onRequestMerchantReturn?: (group: MerchantReturnGroup) => void;
   onRefresh: () => void;
 }
 
@@ -34,6 +46,11 @@ export const CustodyScreen: React.FC<CustodyScreenProps> = ({
   lang,
   loading,
   refreshCooldown = false,
+  singleMapMode = false,
+  courierLocation,
+  merchantReturnGroups = [],
+  requestingMerchantReturnKey = null,
+  onRequestMerchantReturn,
   onRefresh,
 }) => {
   const rawApiCurr = currencySymbol || custody.currencySymbol;
@@ -231,6 +248,19 @@ export const CustodyScreen: React.FC<CustodyScreenProps> = ({
               ))}
             </div>
           )}
+        </section>
+      )}
+
+      {/* 1C. Direct Returns to Merchant (STRICTLY single_map ONLY) */}
+      {singleMapMode && (
+        <section className="space-y-3">
+          <MerchantReturnsSection
+            groups={merchantReturnGroups}
+            courierLocation={courierLocation}
+            lang={lang}
+            requestingGroupKey={requestingMerchantReturnKey}
+            onRequestMerchantReturn={(group) => onRequestMerchantReturn?.(group)}
+          />
         </section>
       )}
 

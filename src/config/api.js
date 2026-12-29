@@ -851,4 +851,13 @@ export const webstackApi = {
       method: 'POST',
       body: payload,
     }),
+
+  requestMerchantReturnDelivery: (payload) =>
+    apiRequest('/courier/return_batch_deliver.php', {
+      method: 'POST',
+      body: {
+        action: 'request_return_handoff',
+        ...payload,
+      },
+    }),
 };

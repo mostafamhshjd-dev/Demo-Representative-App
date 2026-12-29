@@ -64,6 +64,11 @@ export interface MerchantReturnShipmentItem {
   status?: string;
 }
 
+export type MerchantReturnHandoffStatus =
+  | 'in_custody'
+  | 'pending_merchant_confirm'
+  | 'confirmed';
+
 export interface MerchantReturnBatch {
   id: string;
   batchId: string;
@@ -84,6 +89,8 @@ export interface MerchantReturnBatch {
   status: string;
   statusId?: number | null;
   statusLabel?: string;
+  returnHandoffStatus?: MerchantReturnHandoffStatus;
+  awaitingMerchantConfirm?: boolean;
   notes?: string;
   shipments: MerchantReturnShipmentItem[];
   updatedAt?: string;
@@ -207,6 +214,7 @@ export interface TransferHandoff {
 
 export interface CustodyParcel {
   id: string;
+  shipmentId?: string;
   trackingNumber: string;
   type:
     | 'partial_return'
@@ -221,6 +229,45 @@ export interface CustodyParcel {
   metaAr: string;
   metaEn: string;
   pieces: number;
+  merchantId?: string;
+  merchantName?: string;
+  merchantPhone?: string;
+  merchantAddress?: string;
+  merchantLat?: number | null;
+  merchantLng?: number | null;
+  returnHandoffStatus?: MerchantReturnHandoffStatus;
+  awaitingMerchantConfirm?: boolean;
+  status?: string;
+  statusLabel?: string;
+}
+
+export interface MerchantReturnGroupItem {
+  key: string;
+  shipmentId?: string;
+  batchId?: string;
+  trackingNumber: string;
+  returnType: 'full_return' | 'partial_return';
+  pieces: number;
+  customerName?: string;
+  summary?: string;
+  status?: string;
+  statusLabel?: string;
+  returnHandoffStatus: MerchantReturnHandoffStatus;
+}
+
+export interface MerchantReturnGroup {
+  groupKey: string;
+  merchantId?: string;
+  merchantName: string;
+  merchantPhone?: string;
+  merchantAddress?: string;
+  lat: number | null;
+  lng: number | null;
+  batchIds: string[];
+  items: MerchantReturnGroupItem[];
+  totalPieces: number;
+  allPendingConfirm: boolean;
+  anyPendingConfirm: boolean;
 }
 
 export interface CustodySummary {

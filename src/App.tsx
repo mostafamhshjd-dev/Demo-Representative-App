@@ -32,6 +32,7 @@ import {
   GeoPoint,
   Language,
   MerchantReturnBatch,
+  MerchantReturnGroup,
   RescueTransferLogItem,
   ShipmentTask,
   ShiftsStateSummary,
@@ -61,6 +62,10 @@ import {
   normalizeShiftsResponse,
   normalizeWalletResponse,
 } from './utils/deliveryAdapters';
+import {
+  buildMerchantReturnGroups,
+  getMerchantReturnGroupPendingKeys,
+} from './utils/merchantReturns';
 import { t } from './i18n/translations';
 import { AppHeader } from './components/AppHeader';
 import { BottomNav } from './components/BottomNav';
@@ -318,6 +323,12 @@ export default function App() {
   const [confirmingRoutePickupId, setConfirmingRoutePickupId] = useState<string | null>(null);
   const [deliveringStopId, setDeliveringStopId] = useState<string | null>(null);
   const [pickedUpStopIds, setPickedUpStopIds] = useState<Set<string>>(() => new Set());
+  const [pendingMerchantReturnKeys, setPendingMerchantReturnKeys] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [requestingMerchantReturnKey, setRequestingMerchantReturnKey] = useState<string | null>(
+    null
+  );
 
   const [shiftsState, setShiftsState] = useState<ShiftsStateSummary>(EMPTY_SHIFTS_STATE);
   const [shiftsLoading, setShiftsLoading] = useState(false);
@@ -1395,7 +1406,19 @@ export default function App() {
           const nextParcels = [...prev.pendingParcels];
           if (payloadWithGps.status === 'partial_return') {
             nextParcels.unshift({
-              id: `ret-${Date.now()}`,
+              id: isSingleMapDelivery ? payloadWithGps.shipment_id : `ret-${Date.now()}`,
+              ...(isSingleMapDelivery
+                ? {
+                    shipmentId: payloadWithGps.shipment_id,
+                    merchantName: outcomeTarget?.merchantName || undefined,
+                    merchantPhone: outcomeTarget?.merchantPhone || undefined,
+                    merchantAddress: outcomeTarget?.merchantAddress || undefined,
+                    merchantLat: outcomeTarget?.merchantLat ?? null,
+                    merchantLng: outcomeTarget?.merchantLng ?? null,
+                    returnHandoffStatus: 'in_custody' as const,
+                    status: 'partial_return',
+                  }
+                : {}),
               trackingNumber: `${payloadWithGps.tracking_number}-R`,
               type: 'partial_return',
               typeLabelAr: 'تسليم جزئي -R',
@@ -1447,7 +1470,22 @@ export default function App() {
           totalCodCash: prev.totalCodCash + collectedShipping,
           pendingParcels: [
             {
-              id: `ret-${Date.now()}`,
+              id:
+                isSingleMapDelivery && payloadWithGps.status === 'full_return'
+                  ? payloadWithGps.shipment_id
+                  : `ret-${Date.now()}`,
+              ...(isSingleMapDelivery && payloadWithGps.status === 'full_return'
+                ? {
+                    shipmentId: payloadWithGps.shipment_id,
+                    merchantName: outcomeTarget?.merchantName || undefined,
+                    merchantPhone: outcomeTarget?.merchantPhone || undefined,
+                    merchantAddress: outcomeTarget?.merchantAddress || undefined,
+                    merchantLat: outcomeTarget?.merchantLat ?? null,
+                    merchantLng: outcomeTarget?.merchantLng ?? null,
+                    returnHandoffStatus: 'in_custody' as const,
+                    status: 'full_return',
+                  }
+                : {}),
               trackingNumber:
                 payloadWithGps.status === 'full_return'
                   ? `${payloadWithGps.tracking_number}-R`
@@ -1686,12 +1724,139 @@ export default function App() {
     }
   }, [isAuthenticated, isSingleMapDelivery, tenantCaps.instantDispatchActive]);
 
-  // Initial load of single_map Wallet & Shifts silently when entering single_map
+  // Initial load of single_map Wallet, Shifts & Custody silently when entering single_map
   useEffect(() => {
     if (!isAuthenticated || !isSingleMapDelivery) return;
     void loadWallet({ silent: true });
     void loadShifts({ silent: true });
-  }, [isAuthenticated, isSingleMapDelivery, loadWallet, loadShifts]);
+    void loadCustody({ silent: true });
+  }, [isAuthenticated, isSingleMapDelivery, loadWallet, loadShifts, loadCustody]);
+
+  // Persist pending merchant return confirmation keys strictly for single_map
+  const pendingMerchantReturnStorageKey = useMemo(
+    () => `ws_pending_merchant_returns_${tenantSlug || 'default'}_${courier.id || 'anon'}`,
+    [tenantSlug, courier.id]
+  );
+
+  useEffect(() => {
+    if (!isSingleMapDelivery) return;
+    try {
+      const raw = localStorage.getItem(pendingMerchantReturnStorageKey);
+      if (!raw) {
+        setPendingMerchantReturnKeys(new Set());
+        return;
+      }
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        setPendingMerchantReturnKeys(
+          new Set(parsed.filter((v): v is string => typeof v === 'string' && v.trim() !== ''))
+        );
+      }
+    } catch {
+      // Ignore storage parse issues
+    }
+  }, [isSingleMapDelivery, pendingMerchantReturnStorageKey]);
+
+  const singleMapMerchantReturnGroups = useMemo(() => {
+    if (!isSingleMapDelivery) return [] as MerchantReturnGroup[];
+    return buildMerchantReturnGroups({
+      merchantReturnBatches,
+      custodyParcels: custody.pendingParcels,
+      tasks,
+      routeStops: activeRoute.stops,
+      pendingConfirmKeys: pendingMerchantReturnKeys,
+    });
+  }, [
+    isSingleMapDelivery,
+    merchantReturnBatches,
+    custody.pendingParcels,
+    tasks,
+    activeRoute.stops,
+    pendingMerchantReturnKeys,
+  ]);
+
+  const handleRequestMerchantReturn = useCallback(
+    async (group: MerchantReturnGroup) => {
+      if (!isSingleMapDelivery || requestingMerchantReturnKey) return;
+      const itemsToRequest = group.items.filter(
+        (item) => item.returnHandoffStatus !== 'pending_merchant_confirm'
+      );
+      if (itemsToRequest.length === 0) return;
+
+      setRequestingMerchantReturnKey(group.groupKey);
+      try {
+        const shipmentIds = itemsToRequest
+          .map((item) => item.shipmentId)
+          .filter((id): id is string => Boolean(id && !/^(ret|stop|order)-/i.test(id)));
+        const trackingNumbers = itemsToRequest.map((item) => item.trackingNumber).filter(Boolean);
+        const batchIds = Array.from(
+          new Set(itemsToRequest.map((item) => item.batchId).filter((id): id is string => Boolean(id)))
+        );
+
+        await webstackApi.requestMerchantReturnDelivery({
+          action: 'request_return_handoff',
+          courier_user_id: courier.id,
+          merchant_id: group.merchantId,
+          merchant_name: group.merchantName,
+          batch_id: batchIds[0],
+          return_batch_id: batchIds[0],
+          batch_ids: batchIds.length > 0 ? batchIds : undefined,
+          shipment_ids: shipmentIds.map((id) => (/^\d+$/.test(id) ? Number(id) : id)),
+          tracking_numbers: trackingNumbers,
+          lat: courierLocation.lat,
+          lng: courierLocation.lng,
+        });
+
+        // NEVER hide/remove returned shipments until the merchant confirms receipt on the server.
+        // Only switch their badge to «بانتظار تأكيد التاجر» and persist locally across refreshes.
+        const newKeys = getMerchantReturnGroupPendingKeys(group);
+        setPendingMerchantReturnKeys((prev) => {
+          const next = new Set(prev);
+          newKeys.forEach((k) => next.add(k));
+          try {
+            localStorage.setItem(pendingMerchantReturnStorageKey, JSON.stringify(Array.from(next)));
+          } catch {
+            // Ignore storage quota errors
+          }
+          return next;
+        });
+
+        if (soundEnabledRef.current) playFeedbackChime();
+        notify(
+          lang === 'ar'
+            ? 'تم إرسال طلب تسليم المرتجع للتاجر — بانتظار تأكيد التاجر'
+            : 'Return handover request sent — awaiting merchant confirmation',
+          'success'
+        );
+        void loadCustody({ silent: true, queueIfBusy: true });
+        void loadTasks({ silent: true, queueIfBusy: true });
+        void loadActiveRoute({ silent: true });
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : lang === 'ar'
+              ? 'تعذر إرسال طلب تسليم المرتجع للتاجر، حاول مرة أخرى'
+              : 'Could not send return handover request, please retry';
+        notify(msg, 'error');
+      } finally {
+        setRequestingMerchantReturnKey(null);
+      }
+    },
+    [
+      isSingleMapDelivery,
+      requestingMerchantReturnKey,
+      courier.id,
+      courierLocation.lat,
+      courierLocation.lng,
+      pendingMerchantReturnStorageKey,
+      lang,
+      notify,
+      loadCustody,
+      loadTasks,
+      loadActiveRoute,
+    ]
+  );
 
   // Redirect away from map/route/shifts/wallet tabs automatically if disabled for this tenant
   useEffect(() => {
@@ -2514,7 +2679,10 @@ export default function App() {
     }, 3000);
     void loadActiveRoute({ silent: false });
     void loadTasks({ silent: true, queueIfBusy: true });
-  }, [loadActiveRoute, loadTasks]);
+    if (isSingleMapDelivery) {
+      void loadCustody({ silent: true, queueIfBusy: true });
+    }
+  }, [loadActiveRoute, loadTasks, loadCustody, isSingleMapDelivery]);
 
   const handleOpenTaskOnMap = useCallback(
     (task: ShipmentTask) => {
@@ -2906,6 +3074,9 @@ export default function App() {
             confirmingPickupStopId={confirmingRoutePickupId}
             deliveringStopId={deliveringStopId}
             pickedUpStopIds={pickedUpStopIds}
+            merchantReturnGroups={singleMapMerchantReturnGroups}
+            requestingMerchantReturnKey={requestingMerchantReturnKey}
+            onRequestMerchantReturn={handleRequestMerchantReturn}
             onRefresh={handleRefreshActiveRoute}
             onOpenOnMap={handleOpenRouteStopOnMap}
             onOpenMerchantOnMap={handleOpenMerchantOnMap}
@@ -3016,6 +3187,11 @@ export default function App() {
             lang={lang}
             loading={custodyLoading}
             refreshCooldown={refreshCooldown}
+            singleMapMode={isSingleMapDelivery}
+            courierLocation={courierLocation}
+            merchantReturnGroups={isSingleMapDelivery ? singleMapMerchantReturnGroups : undefined}
+            requestingMerchantReturnKey={isSingleMapDelivery ? requestingMerchantReturnKey : null}
+            onRequestMerchantReturn={isSingleMapDelivery ? handleRequestMerchantReturn : undefined}
             onRefresh={() => handleManualRefresh('custody')}
           />
         ) : (

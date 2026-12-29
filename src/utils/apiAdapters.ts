@@ -6,6 +6,7 @@ import {
   CustodySummary,
   MerchantPayoutBatch,
   MerchantReturnBatch,
+  MerchantReturnHandoffStatus,
   MerchantReturnShipmentItem,
   PickupWaybillItem,
   ShipmentTask,
@@ -803,13 +804,73 @@ function isWarehouseCleared(task: ShipmentTask): boolean {
   );
 }
 
+function resolveReturnHandoffStatus(record: AnyRecord): MerchantReturnHandoffStatus {
+  const explicit = String(
+    record.return_handoff_status ??
+      record.handoff_status ??
+      record.merchant_confirm_status ??
+      record.return_status ??
+      ''
+  )
+    .trim()
+    .toLowerCase();
+  const statusText = String(record.status ?? record.batch_status ?? '').trim().toLowerCase();
+  const labelText = String(
+    record.status_label ?? record.status_name_ar ?? record.status_ar ?? ''
+  )
+    .trim()
+    .toLowerCase();
+  const combined = `${explicit} ${statusText} ${labelText}`;
+
+  if (
+    record.merchant_confirmed === true ||
+    record.merchant_confirmed === 1 ||
+    record.returned_to_merchant === true ||
+    explicit === 'confirmed' ||
+    explicit === 'merchant_confirmed' ||
+    explicit === 'delivered_to_merchant' ||
+    explicit === 'handed_over_to_merchant' ||
+    statusText === 'delivered_to_merchant' ||
+    statusText === 'handed_over_to_merchant' ||
+    statusText === 'merchant_confirmed' ||
+    statusText === 'returned_to_merchant'
+  ) {
+    return 'confirmed';
+  }
+
+  if (
+    record.awaiting_merchant_confirm === true ||
+    record.awaiting_merchant_confirm === 1 ||
+    record.awaiting_merchant_confirmation === true ||
+    record.awaiting_merchant_confirmation === 1 ||
+    record.pending_merchant_confirm === true ||
+    record.pending_merchant_confirm === 1 ||
+    record.pending_merchant_confirmation === true ||
+    record.return_requested === true ||
+    record.return_requested === 1 ||
+    combined.includes('awaiting_merchant') ||
+    combined.includes('pending_merchant') ||
+    combined.includes('pending_confirm') ||
+    combined.includes('return_requested') ||
+    combined.includes('handoff_requested') ||
+    combined.includes('بانتظار تأكيد التاجر') ||
+    combined.includes('انتظار تأكيد')
+  ) {
+    return 'pending_merchant_confirm';
+  }
+
+  return 'in_custody';
+}
+
 export function normalizeMerchantReturnBatch(batch: AnyRecord): MerchantReturnBatch | null {
   if (!batch || typeof batch !== 'object') return null;
 
   const rawStatus = String(batch.status ?? batch.batch_status ?? 'pending').toLowerCase();
   const statusId = toNullableNumber(batch.status_id ?? batch.batch_status_id);
+  const returnHandoffStatus = resolveReturnHandoffStatus(batch);
 
   const isCompleted =
+    returnHandoffStatus === 'confirmed' ||
     statusId === 8 ||
     rawStatus === 'delivered' ||
     rawStatus === 'delivered_to_merchant' ||
@@ -951,6 +1012,8 @@ export function normalizeMerchantReturnBatch(batch: AnyRecord): MerchantReturnBa
     statusId,
     statusLabel:
       pickNonEmptyString(batch.status_label, batch.status_name_ar, batch.status_ar) || undefined,
+    returnHandoffStatus,
+    awaitingMerchantConfirm: returnHandoffStatus === 'pending_merchant_confirm',
     notes: pickNonEmptyString(batch.notes, batch.instructions) || undefined,
     shipments,
     updatedAt: batch.updated_at || batch.created_at || undefined,
@@ -1653,13 +1716,17 @@ export function normalizeCustodyResponse(raw: AnyRecord): CustodySummary {
     .filter((p) => {
       const stId = toNullableNumber(p.status_id ?? p.shipment_status_id);
       const rawSt = String(p.status ?? p.transfer_status ?? '').trim().toLowerCase();
+      const handoffSt = resolveReturnHandoffStatus(p);
       if (
+        handoffSt === 'confirmed' ||
         rawSt === 'completed' ||
         rawSt === 'cancelled' ||
         rawSt === 'canceled' ||
         rawSt === 'closed' ||
         rawSt === 'received_at_branch' ||
         rawSt === 'delivered_to_branch' ||
+        rawSt === 'delivered_to_merchant' ||
+        rawSt === 'handed_over_to_merchant' ||
         p.received_at_branch === true
       ) {
         return false;
@@ -1715,8 +1782,55 @@ export function normalizeCustodyResponse(raw: AnyRecord): CustodySummary {
         p.origin_branch_name
       );
 
+      const merchantObj = p.merchant && typeof p.merchant === 'object' ? p.merchant : null;
+      const returnHandoffStatus = resolveReturnHandoffStatus(p);
+      const merchantName = extractMerchantName(p) || undefined;
+      const merchantPhone =
+        pickNonEmptyString(
+          p.merchant_phone,
+          p.store_phone,
+          p.sender_phone,
+          p.pickup_phone,
+          p.contact_phone,
+          merchantObj?.phone,
+          merchantObj?.mobile
+        ) || undefined;
+      const merchantAddress =
+        pickNonEmptyString(
+          p.merchant_address,
+          p.store_address,
+          p.return_address,
+          p.pickup_address,
+          p.sender_address,
+          merchantObj?.address
+        ) || undefined;
+      const merchantLat = toNullableNumber(
+        p.merchant_lat ??
+          p.store_lat ??
+          p.pickup_lat ??
+          p.sender_lat ??
+          merchantObj?.lat ??
+          merchantObj?.latitude ??
+          p.coords?.lat
+      );
+      const merchantLng = toNullableNumber(
+        p.merchant_lng ??
+          p.store_lng ??
+          p.pickup_lng ??
+          p.sender_lng ??
+          merchantObj?.lng ??
+          merchantObj?.longitude ??
+          p.coords?.lng
+      );
+
       return {
         id: String(p.id ?? p.transfer_id ?? tracking),
+        shipmentId:
+          p.shipment_id !== undefined && p.shipment_id !== null
+            ? String(p.shipment_id)
+            : !isTransferParcel && p.id !== undefined && p.id !== null
+              ? String(p.id)
+              : undefined,
         trackingNumber: tracking,
         type,
         typeLabelAr:
@@ -1767,6 +1881,22 @@ export function normalizeCustodyResponse(raw: AnyRecord): CustodySummary {
             )
           : String(p.merchant_name ?? p.customer_name ?? 'Main Operations Hub'),
         pieces,
+        merchantId:
+          p.merchant_id !== undefined && p.merchant_id !== null
+            ? String(p.merchant_id)
+            : merchantObj?.id !== undefined && merchantObj?.id !== null
+              ? String(merchantObj.id)
+              : undefined,
+        merchantName,
+        merchantPhone,
+        merchantAddress,
+        merchantLat,
+        merchantLng,
+        returnHandoffStatus,
+        awaitingMerchantConfirm: returnHandoffStatus === 'pending_merchant_confirm',
+        status: p.status ? String(p.status) : undefined,
+        statusLabel:
+          pickNonEmptyString(p.status_label, p.status_name_ar, p.status_ar) || undefined,
       };
     });
 
