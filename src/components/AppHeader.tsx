@@ -61,8 +61,8 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
 
   return (
     <header className="fixed top-0 inset-x-0 z-40 bg-surface-container-low/90 backdrop-blur-xl border-b border-outline-variant/25 pt-safe shadow-sm">
-      <div className="max-w-2xl mx-auto h-15 px-4 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <div className="max-w-2xl mx-auto h-15 px-3 sm:px-4 flex items-center justify-between gap-2 sm:gap-3">
+        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
           {showBack ? (
             <button
               type="button"
@@ -93,7 +93,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
             </div>
           )}
 
-          <div className="flex flex-col min-w-0">
+          <div className="flex flex-col min-w-0 flex-1">
             {isBrandingPending ? (
               <span className="h-2.5 w-20 rounded-full bg-surface-container-high animate-pulse" />
             ) : brandShortName ? (
@@ -101,26 +101,26 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                 {brandShortName}
               </span>
             ) : null}
-            <h1 className="font-display text-base font-bold text-on-surface truncate leading-tight mt-0.5">
+            <h1 className="font-display text-sm sm:text-base font-bold text-on-surface truncate leading-tight mt-0.5">
               {title}
             </h1>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {showEmergencyBtn && onEmergencyClick ? (
             <button
               type="button"
               onClick={onEmergencyClick}
               aria-label={lang === 'ar' ? 'طوارئ / نقل' : 'SOS / Transfer'}
-              className="min-h-[34px] px-2.5 rounded-full bg-tertiary/15 hover:bg-tertiary/25 border border-tertiary/40 text-tertiary text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer active:scale-95 transition whitespace-nowrap"
+              className="min-h-[34px] px-2.5 rounded-full bg-tertiary/15 hover:bg-tertiary/25 border border-tertiary/40 text-tertiary text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer active:scale-95 transition whitespace-nowrap shrink-0"
             >
               <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-              <span>{lang === 'ar' ? 'طوارئ / نقل' : 'SOS'}</span>
+              <span className="whitespace-nowrap">{lang === 'ar' ? 'طوارئ / نقل' : 'SOS'}</span>
             </button>
           ) : (
             <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap ${
+              className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 min-w-fit rounded-full text-[11px] leading-none font-bold border whitespace-nowrap shrink-0 ${
                 isOnline
                   ? 'bg-primary/15 border-primary/30 text-primary'
                   : 'bg-surface-container-high border-outline-variant/40 text-on-surface-variant'
@@ -131,7 +131,9 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                   isOnline ? 'bg-primary' : 'bg-outline'
                 }`}
               />
-              <span>{isOnline ? t(lang, 'online') : t(lang, 'offline')}</span>
+              <span className="whitespace-nowrap">
+                {isOnline ? t(lang, 'online') : t(lang, 'offline')}
+              </span>
             </span>
           )}
 

@@ -3,6 +3,7 @@ import L from 'leaflet';
 import {
   AlertTriangle,
   ArrowLeftRight,
+  ArrowUpDown,
   Banknote,
   CheckCircle2,
   ChevronDown,
@@ -10,6 +11,7 @@ import {
   Crosshair,
   ExternalLink,
   Layers,
+  List,
   Loader2,
   MapPin,
   MessageCircle,
@@ -19,9 +21,11 @@ import {
   Phone,
   Receipt,
   RefreshCw,
+  RotateCcw,
   Route,
   Store,
   User,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
@@ -80,17 +84,26 @@ function createTargetIcon(
   labelText: string,
   isSelected: boolean
 ): L.DivIcon {
-  const bg = kind === 'merchant' ? 'bg-amber-500' : 'bg-emerald-500';
-  const ring = isSelected
-    ? kind === 'merchant'
-      ? 'scale-110 ring-4 ring-amber-400/45'
-      : 'scale-110 ring-4 ring-emerald-400/45'
-    : '';
+  if (isSelected) {
+    const bg = kind === 'merchant' ? 'bg-amber-500' : 'bg-emerald-500';
+    const ring =
+      kind === 'merchant'
+        ? 'ring-4 ring-amber-300/75 shadow-[0_0_20px_rgba(245,158,11,0.65)]'
+        : 'ring-4 ring-emerald-300/75 shadow-[0_0_20px_rgba(16,185,129,0.65)]';
+    return L.divIcon({
+      className: 'ws-delivery-target-pin',
+      html: `<div class="flex items-center justify-center w-11 h-11 rounded-full border-[3px] border-white font-extrabold text-sm text-white transition-transform scale-105 ${bg} ${ring}">${labelText}</div>`,
+      iconSize: [44, 44],
+      iconAnchor: [22, 22],
+    });
+  }
+
+  const mutedBg = kind === 'merchant' ? 'bg-amber-700/85' : 'bg-slate-600/90';
   return L.divIcon({
     className: 'ws-delivery-target-pin',
-    html: `<div class="flex items-center justify-center w-10 h-10 rounded-full border-2 border-white shadow-lg font-extrabold text-xs text-white transition-transform ${bg} ${ring}">${labelText}</div>`,
-    iconSize: [40, 40],
-    iconAnchor: [20, 20],
+    html: `<div class="flex items-center justify-center w-[34px] h-[34px] rounded-full border-2 border-white/90 shadow-md font-bold text-xs text-white/95 opacity-92 hover:opacity-100 transition-all ${mutedBg}">${labelText}</div>`,
+    iconSize: [34, 34],
+    iconAnchor: [17, 17],
   });
 }
 
@@ -146,13 +159,17 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
   const courierMarkerRef = useRef<L.Marker | null>(null);
   const stopMarkersRef = useRef<Map<string, L.Marker>>(new Map());
   const routeLineRef = useRef<L.Polyline | null>(null);
+  const sequenceLineRef = useRef<L.Polyline | null>(null);
   const routeAbortRef = useRef<AbortController | null>(null);
   const courierLocRef = useRef<GeoPoint>(courierLocation);
   courierLocRef.current = courierLocation;
 
   const [mapReady, setMapReady] = useState(false);
   const [satelliteMode, setSatelliteMode] = useState(false);
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [manualSelectedKey, setManualSelectedKey] = useState<string | null>(null);
+  const [sortedOrderKeys, setSortedOrderKeys] = useState<string[] | null>(null);
+  const [isSortedByNearest, setIsSortedByNearest] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [routeLoading, setRouteLoading] = useState(false);
   const [isSheetExpanded, setIsSheetExpanded] = useState(false);
   const [routeTrigger, setRouteTrigger] = useState(0);
@@ -233,37 +250,113 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
     return { stage: 'idle', stageTargets: [] };
   }, [activeStops, isStopPickedUp, lang]);
 
+  // Apply optional local "sort by nearest" order without mutating server data
+  const orderedStageTargets = useMemo(() => {
+    if (!sortedOrderKeys || sortedOrderKeys.length === 0) return stageTargets;
+    const rank = new Map<string, number>();
+    sortedOrderKeys.forEach((k, idx) => rank.set(k, idx));
+    return [...stageTargets].sort((a, b) => {
+      const ra = rank.has(a.key) ? rank.get(a.key)! : Number.MAX_SAFE_INTEGER;
+      const rb = rank.has(b.key) ? rank.get(b.key)! : Number.MAX_SAFE_INTEGER;
+      return ra - rb;
+    });
+  }, [stageTargets, sortedOrderKeys]);
+
   // Pins actually plotted on the map (ONLY valid coordinates — NEVER random pins)
   const mapPins = useMemo(
-    () => stageTargets.filter((t) => t.hasCoords && t.lat !== null && t.lng !== null),
-    [stageTargets]
+    () => orderedStageTargets.filter((t) => t.hasCoords && t.lat !== null && t.lng !== null),
+    [orderedStageTargets]
   );
 
-  // Auto-select focused stop or first stop in the current stage
+  // Sync external focus request (e.g., from DeliveryOrdersScreen) and clear manual selection when stop is completed
   useEffect(() => {
     if (focusedStopId) {
-      const matched = stageTargets.find(
+      const matched = orderedStageTargets.find(
         (p) =>
           p.key === focusedStopId ||
           p.stop.id === focusedStopId ||
           p.stop.shipmentId === focusedStopId
       );
       if (matched) {
-        setSelectedKey(matched.key);
+        const isFirst = orderedStageTargets[0]?.key === matched.key;
+        setManualSelectedKey(isFirst ? null : matched.key);
         onClearFocusedStop?.();
         return;
       }
       onClearFocusedStop?.();
     }
-    if (!selectedKey || !stageTargets.some((p) => p.key === selectedKey)) {
-      setSelectedKey(stageTargets[0]?.key || null);
+    if (manualSelectedKey && !orderedStageTargets.some((p) => p.key === manualSelectedKey)) {
+      setManualSelectedKey(null);
     }
-  }, [focusedStopId, stageTargets, selectedKey, onClearFocusedStop]);
+  }, [focusedStopId, orderedStageTargets, manualSelectedKey, onClearFocusedStop]);
 
-  const selectedTarget = useMemo(
-    () => stageTargets.find((p) => p.key === selectedKey) || stageTargets[0] || null,
-    [stageTargets, selectedKey]
+  // Clear local sort & drawer when switching stages or when no active stops remain
+  useEffect(() => {
+    setSortedOrderKeys(null);
+    setIsSortedByNearest(false);
+    setDrawerOpen(false);
+    setManualSelectedKey(null);
+  }, [stage]);
+
+  const isManualMode = Boolean(
+    manualSelectedKey &&
+      orderedStageTargets.length > 1 &&
+      orderedStageTargets.some((p) => p.key === manualSelectedKey) &&
+      orderedStageTargets[0]?.key !== manualSelectedKey
   );
+
+  const selectedTarget = useMemo(() => {
+    if (manualSelectedKey) {
+      const found = orderedStageTargets.find((p) => p.key === manualSelectedKey);
+      if (found) return found;
+    }
+    return orderedStageTargets[0] || null;
+  }, [orderedStageTargets, manualSelectedKey]);
+
+  const selectedIndex = useMemo(() => {
+    if (!selectedTarget) return -1;
+    return orderedStageTargets.findIndex((p) => p.key === selectedTarget.key);
+  }, [orderedStageTargets, selectedTarget]);
+
+  const handleSelectStop = useCallback(
+    (key: string) => {
+      const isFirst = orderedStageTargets[0]?.key === key;
+      setManualSelectedKey(isFirst ? null : key);
+      setDrawerOpen(false);
+    },
+    [orderedStageTargets]
+  );
+  const handleSelectStopRef = useRef(handleSelectStop);
+  handleSelectStopRef.current = handleSelectStop;
+
+  const handleReturnToAutoRoute = useCallback(() => {
+    setManualSelectedKey(null);
+    setDrawerOpen(false);
+  }, []);
+
+  const handleSortByNearest = useCallback(() => {
+    const loc = courierLocRef.current;
+    const sorted = [...stageTargets].sort((a, b) => {
+      const distA =
+        a.hasCoords && a.lat !== null && a.lng !== null
+          ? calculateHaversineKm(loc.lat, loc.lng, a.lat, a.lng)
+          : Number.POSITIVE_INFINITY;
+      const distB =
+        b.hasCoords && b.lat !== null && b.lng !== null
+          ? calculateHaversineKm(loc.lat, loc.lng, b.lat, b.lng)
+          : Number.POSITIVE_INFINITY;
+      return distA - distB;
+    });
+    setSortedOrderKeys(sorted.map((item) => item.key));
+    setIsSortedByNearest(true);
+    setManualSelectedKey(null); // Auto-focus the newly nearest #1 stop
+  }, [stageTargets]);
+
+  const handleResetDefaultOrder = useCallback(() => {
+    setSortedOrderKeys(null);
+    setIsSortedByNearest(false);
+    setManualSelectedKey(null);
+  }, []);
 
   // Reset sheet back to compact mode when switching stages or selecting a different stop
   useEffect(() => {
@@ -349,6 +442,10 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
         routeLineRef.current.remove();
         routeLineRef.current = null;
       }
+      if (sequenceLineRef.current) {
+        sequenceLineRef.current.remove();
+        sequenceLineRef.current = null;
+      }
       stopMarkersRef.current.forEach((m) => m.remove());
       stopMarkersRef.current.clear();
       courierMarkerRef.current?.remove();
@@ -386,7 +483,7 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
     }
   };
 
-  // Sync stop markers strictly matching the active stage (Stage 1 = merchant ONLY, Stage 2 = customer ONLY)
+  // Sync ALL active stop markers in-place without re-initializing Leaflet
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
@@ -399,29 +496,61 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
       }
     });
 
-    mapPins.forEach((pin) => {
-      if (pin.lat === null || pin.lng === null) return;
+    orderedStageTargets.forEach((pin, idx) => {
+      if (!pin.hasCoords || pin.lat === null || pin.lng === null) return;
       const isSelected = pin.key === selectedTarget?.key;
-      const labelText = pin.kind === 'merchant' ? 'م' : String(pin.stop.stopOrder);
+      const labelText = pin.kind === 'merchant' ? 'م' : String(idx + 1);
       const icon = createTargetIcon(pin.kind, labelText, isSelected);
       const existing = stopMarkersRef.current.get(pin.key);
 
       if (existing) {
         existing.setLatLng([pin.lat, pin.lng]);
         existing.setIcon(icon);
+        existing.setZIndexOffset(isSelected ? 450 : 250);
         return;
       }
 
       const marker = L.marker([pin.lat, pin.lng], {
         icon,
-        zIndexOffset: isSelected ? 400 : 250,
+        zIndexOffset: isSelected ? 450 : 250,
       }).addTo(map);
       marker.on('click', () => {
-        setSelectedKey(pin.key);
+        handleSelectStopRef.current(pin.key);
       });
       stopMarkersRef.current.set(pin.key, marker);
     });
-  }, [mapPins, mapReady, selectedTarget?.key]);
+
+    // Subtle dashed preview line showing the rest of the route order without clutter
+    const seqPoints: Array<[number, number]> = [];
+    if (selectedTarget?.hasCoords && selectedTarget.lat !== null && selectedTarget.lng !== null) {
+      seqPoints.push([selectedTarget.lat, selectedTarget.lng]);
+    }
+    orderedStageTargets.forEach((pin) => {
+      if (!pin.hasCoords || pin.lat === null || pin.lng === null) return;
+      if (pin.key === selectedTarget?.key) return;
+      seqPoints.push([pin.lat, pin.lng]);
+    });
+
+    if (seqPoints.length >= 2 && stage === 'delivery') {
+      if (sequenceLineRef.current) {
+        sequenceLineRef.current.setLatLngs(seqPoints);
+      } else {
+        sequenceLineRef.current = L.polyline(seqPoints, {
+          color: '#64748B',
+          weight: 2.5,
+          opacity: 0.45,
+          dashArray: '6, 8',
+          lineJoin: 'round',
+          lineCap: 'round',
+          interactive: false,
+        }).addTo(map);
+      }
+      sequenceLineRef.current.bringToBack();
+    } else if (sequenceLineRef.current) {
+      sequenceLineRef.current.remove();
+      sequenceLineRef.current = null;
+    }
+  }, [mapPins, orderedStageTargets, mapReady, selectedTarget?.key, selectedTarget?.hasCoords, selectedTarget?.lat, selectedTarget?.lng, stage, handleSelectStop]);
 
   // Fetch & draw cached OSRM route line strictly for the active stage target
   useEffect(() => {
@@ -631,10 +760,18 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
       {/* Lightweight Leaflet Canvas */}
       <div ref={containerRef} className="w-full h-full z-0" />
 
-      {/* Top Floating Controls + Stage Status Pill */}
+      {/* Top Floating Controls + Clickable Stage Status Pill (opens Route Stops Drawer) */}
       <div className="absolute top-3 inset-x-3 z-[400] flex flex-wrap items-center justify-between gap-2 pointer-events-none">
-        <div
-          className={`pointer-events-auto inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-2xl backdrop-blur-md border shadow-lg text-[11px] sm:text-xs font-extrabold leading-tight ${
+        <button
+          type="button"
+          onClick={() => {
+            if (orderedStageTargets.length > 0) setDrawerOpen((prev) => !prev);
+          }}
+          disabled={orderedStageTargets.length === 0}
+          aria-expanded={drawerOpen}
+          className={`pointer-events-auto inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-2xl backdrop-blur-md border shadow-lg text-[11px] sm:text-xs font-extrabold leading-tight transition active:scale-[0.98] ${
+            orderedStageTargets.length > 0 ? 'cursor-pointer' : 'cursor-default'
+          } ${
             stage === 'pickup'
               ? 'bg-amber-500/95 text-white border-amber-300/60'
               : stage === 'delivery'
@@ -647,21 +784,26 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
           ) : (
             <Navigation className="w-4 h-4 shrink-0" />
           )}
-          <span>
+          <span className="whitespace-nowrap">
             {stage === 'pickup'
               ? lang === 'ar'
                 ? 'المرحلة 1: التوجه للتاجر'
                 : 'Stage 1: To Merchant'
               : stage === 'delivery'
                 ? lang === 'ar'
-                  ? `المرحلة 2: التوجه للعميل (${stageTargets.length})`
-                  : `Stage 2: To Customer (${stageTargets.length})`
+                  ? `المرحلة 2: التوجه للعميل (${orderedStageTargets.length})`
+                  : `Stage 2: To Customer (${orderedStageTargets.length})`
                 : lang === 'ar'
                   ? 'لا توجد رحلات نشطة'
                   : 'No active trips'}
           </span>
-          {routeLoading && <Loader2 className="w-3.5 h-3.5 animate-spin ms-1" />}
-        </div>
+          {orderedStageTargets.length > 0 && (
+            <span className="ms-0.5 inline-flex items-center justify-center w-5 h-5 rounded-lg bg-white/20">
+              <List className="w-3.5 h-3.5 shrink-0" />
+            </span>
+          )}
+          {routeLoading && <Loader2 className="w-3.5 h-3.5 animate-spin ms-0.5" />}
+        </button>
 
         <div className="pointer-events-auto flex items-center gap-2">
           <button
@@ -707,6 +849,231 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
         </div>
       </div>
 
+      {/* Interactive Route Stops Drawer (opened from top stage badge) */}
+      {drawerOpen && orderedStageTargets.length > 0 && (
+        <div
+          className="absolute inset-0 z-[450] bg-black/45 backdrop-blur-[2px] flex items-start justify-center pt-16 px-2.5 pb-4"
+          onClick={() => setDrawerOpen(false)}
+        >
+          <div
+            className="w-full max-w-md max-h-[calc(100%-16px)] flex flex-col rounded-3xl bg-surface-container-low/98 border border-outline-variant/45 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Drawer Header */}
+            <div className="px-3.5 py-3 border-b border-outline-variant/30 space-y-2.5 shrink-0">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-8 h-8 rounded-xl bg-primary/15 text-primary flex items-center justify-center shrink-0">
+                    <List className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-extrabold text-on-surface truncate">
+                      {lang === 'ar'
+                        ? `نقاط خط السير (${orderedStageTargets.length})`
+                        : `Route Stops (${orderedStageTargets.length})`}
+                    </h3>
+                    <p className="text-[10.5px] font-semibold text-on-surface-variant truncate">
+                      {isManualMode
+                        ? lang === 'ar'
+                          ? 'الوضع الحالي: اختيار يدوي'
+                          : 'Mode: Manual selection'
+                        : lang === 'ar'
+                          ? 'الوضع الحالي: تلقائي (خط السير)'
+                          : 'Mode: Auto (route order)'}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setDrawerOpen(false)}
+                  aria-label={lang === 'ar' ? 'إغلاق' : 'Close'}
+                  className="w-8 h-8 rounded-xl bg-surface-container-high text-on-surface inline-flex items-center justify-center cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Sort & Auto-route controls */}
+              <div className="flex items-center gap-2 flex-wrap">
+                {stage === 'delivery' && orderedStageTargets.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={handleSortByNearest}
+                    className={`min-h-[34px] px-3 rounded-xl border text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition ${
+                      isSortedByNearest
+                        ? 'bg-primary/15 text-primary border-primary/40'
+                        : 'bg-surface-container-high text-on-surface border-outline-variant/40 hover:bg-surface-bright'
+                    }`}
+                  >
+                    <ArrowUpDown className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {lang === 'ar' ? 'ترتيب حسب الأقرب لي' : 'Sort by Nearest'}
+                    </span>
+                  </button>
+                )}
+
+                {isSortedByNearest && (
+                  <button
+                    type="button"
+                    onClick={handleResetDefaultOrder}
+                    className="min-h-[34px] px-2.5 rounded-xl bg-surface-container text-on-surface-variant border border-outline-variant/35 text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3 shrink-0" />
+                    <span>{lang === 'ar' ? 'الترتيب الأصلي' : 'Default Order'}</span>
+                  </button>
+                )}
+
+                {isManualMode && (
+                  <button
+                    type="button"
+                    onClick={handleReturnToAutoRoute}
+                    className="min-h-[34px] px-2.5 rounded-xl bg-emerald-500/15 text-emerald-500 border border-emerald-500/35 text-[10.5px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3 shrink-0" />
+                    <span>{lang === 'ar' ? 'العودة لخط السير' : 'Back to Route'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Stops List */}
+            <div className="overflow-y-auto p-2.5 space-y-2">
+              {orderedStageTargets.map((item, idx) => {
+                const isActive = item.key === selectedTarget?.key;
+                const distKm =
+                  item.hasCoords && item.lat !== null && item.lng !== null
+                    ? calculateHaversineKm(
+                        courierLocation.lat,
+                        courierLocation.lng,
+                        item.lat,
+                        item.lng
+                      )
+                    : null;
+                const areaLabel = formatAreaWithNeighborhood(
+                  item.stop.district,
+                  item.stop.neighborhoodName
+                );
+                const itemCodRaw = !item.stop.isPrepaid ? item.stop.codAmount : 0;
+                const itemCurrency = item.stop.currencySymbol || currencySymbol;
+                const itemMapsUrl = item.hasCoords
+                  ? buildGoogleMapsUrl(item.lat, item.lng, item.address)
+                  : '';
+
+                return (
+                  <div
+                    key={item.key}
+                    className={`rounded-2xl border p-2.5 space-y-2 transition ${
+                      isActive
+                        ? 'bg-primary/10 border-primary/50 shadow-sm'
+                        : 'bg-surface-container border-outline-variant/30'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <span
+                        className={`w-7 h-7 rounded-full flex items-center justify-center font-telemetry text-xs font-extrabold shrink-0 mt-0.5 ${
+                          isActive
+                            ? item.kind === 'merchant'
+                              ? 'bg-amber-500 text-white'
+                              : 'bg-emerald-500 text-white'
+                            : 'bg-surface-container-highest text-on-surface border border-outline-variant/40'
+                        }`}
+                      >
+                        {item.kind === 'merchant' ? 'م' : idx + 1}
+                      </span>
+
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="text-xs sm:text-[13px] font-extrabold text-on-surface truncate">
+                            {item.label}
+                          </h4>
+                          {isActive && (
+                            <span className="shrink-0 px-1.5 py-0.5 rounded-md bg-primary text-on-primary text-[9.5px] font-extrabold whitespace-nowrap">
+                              {lang === 'ar' ? 'النشط' : 'Active'}
+                            </span>
+                          )}
+                        </div>
+
+                        {areaLabel && (
+                          <p className="text-[11px] text-on-surface-variant flex items-center gap-1 truncate">
+                            <MapPin className="w-3 h-3 shrink-0 text-outline" />
+                            <span className="truncate">{areaLabel}</span>
+                          </p>
+                        )}
+
+                        <div className="flex items-center gap-2 flex-wrap pt-0.5 text-[10.5px] font-bold">
+                          {item.kind === 'customer' && (
+                            <span
+                              className={`font-telemetry tabular-nums px-1.5 py-0.5 rounded-md ${
+                                item.stop.isPrepaid
+                                  ? 'bg-primary/12 text-primary'
+                                  : 'bg-secondary/15 text-secondary'
+                              }`}
+                            >
+                              {item.stop.isPrepaid
+                                ? lang === 'ar'
+                                  ? 'مدفوع'
+                                  : 'Prepaid'
+                                : `${formatMoney(itemCodRaw)} ${itemCurrency}`}
+                            </span>
+                          )}
+
+                          <span className="font-telemetry tabular-nums text-on-surface-variant">
+                            {distKm !== null
+                              ? formatDistance(distKm, lang)
+                              : lang === 'ar'
+                                ? 'بدون GPS'
+                                : 'No GPS'}
+                          </span>
+
+                          <span
+                            className="font-telemetry text-[10px] text-on-surface-variant/80"
+                            dir="ltr"
+                          >
+                            #{item.stop.trackingNumber}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleSelectStop(item.key)}
+                        className={`min-h-[36px] px-2.5 rounded-xl text-[11px] font-extrabold inline-flex items-center justify-center gap-1 cursor-pointer ${
+                          isActive
+                            ? 'bg-primary text-on-primary'
+                            : 'bg-sky-500/14 hover:bg-sky-500/22 text-sky-400 border border-sky-500/35'
+                        }`}
+                      >
+                        <Navigation className="w-3.5 h-3.5 shrink-0" />
+                        <span>{lang === 'ar' ? 'توجيه' : 'Navigate'}</span>
+                      </button>
+
+                      {item.hasCoords ? (
+                        <a
+                          href={itemMapsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[36px] px-2.5 rounded-xl bg-secondary text-white text-[11px] font-extrabold inline-flex items-center justify-center gap-1"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                          <span>{lang === 'ar' ? 'خرائط Google' : 'Google Maps'}</span>
+                        </a>
+                      ) : (
+                        <div className="min-h-[36px] px-2.5 rounded-xl bg-surface-container-high text-on-surface-variant/60 text-[10.5px] font-bold inline-flex items-center justify-center">
+                          {lang === 'ar' ? 'بدون GPS' : 'No GPS'}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Collapsible Uber/Talabat-style Bottom Sheet (default compact so ~70%+ of map stays visible) */}
       {selectedTarget && (
         <div className="absolute bottom-2 inset-x-2.5 sm:inset-x-3 z-[400] max-w-xl mx-auto">
@@ -736,18 +1103,20 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
                       )}
                     </div>
                     <div className="min-w-0">
-                      <p className="text-[10px] font-bold text-on-surface-variant leading-tight truncate">
-                        {selectedTarget.kind === 'merchant'
-                          ? lang === 'ar'
-                            ? 'المرحلة 1 · التاجر'
-                            : 'Stage 1 · Merchant'
-                          : lang === 'ar'
-                            ? `المرحلة 2 · #${selectedTarget.stop.trackingNumber}`
-                            : `Stage 2 · #${selectedTarget.stop.trackingNumber}`}
-                        {activeRouteInfo && selectedTarget.hasCoords
-                          ? ` · ${formatDistance(activeRouteInfo.distanceKm, lang)} (~${activeRouteInfo.durationMin}${lang === 'ar' ? 'د' : 'm'})`
-                          : ''}
-                      </p>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <p className="text-[10px] font-bold text-on-surface-variant leading-tight truncate">
+                          {selectedTarget.kind === 'merchant'
+                            ? lang === 'ar'
+                              ? 'المرحلة 1 · التاجر'
+                              : 'Stage 1 · Merchant'
+                            : lang === 'ar'
+                              ? `المرحلة 2 · محطة ${selectedIndex >= 0 ? selectedIndex + 1 : 1} · #${selectedTarget.stop.trackingNumber}`
+                              : `Stage 2 · Stop ${selectedIndex >= 0 ? selectedIndex + 1 : 1} · #${selectedTarget.stop.trackingNumber}`}
+                          {activeRouteInfo && selectedTarget.hasCoords
+                            ? ` · ${formatDistance(activeRouteInfo.distanceKm, lang)} (~${activeRouteInfo.durationMin}${lang === 'ar' ? 'د' : 'm'})`
+                            : ''}
+                        </p>
+                      </div>
                       <div className="flex items-center gap-1.5 min-w-0">
                         <h3 className="text-xs sm:text-sm font-extrabold text-on-surface truncate leading-snug">
                           {selectedTarget.label}
@@ -789,6 +1158,24 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
                   </span>
                 </div>
               </button>
+
+              {/* Compact Manual Mode badge + Return to auto route button */}
+              {isManualMode && (
+                <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl bg-sky-500/12 border border-sky-500/35 px-2.5 py-1">
+                  <span className="text-[10.5px] font-extrabold text-sky-400 inline-flex items-center gap-1 whitespace-nowrap">
+                    <MapPin className="w-3 h-3 shrink-0" />
+                    <span>{lang === 'ar' ? 'اختيار يدوي' : 'Manual selection'}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleReturnToAutoRoute}
+                    className="text-[10.5px] font-extrabold text-emerald-500 hover:underline inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <RotateCcw className="w-3 h-3 shrink-0" />
+                    <span>{lang === 'ar' ? 'العودة لخط السير' : 'Back to Route'}</span>
+                  </button>
+                </div>
+              )}
 
               {/* Slim single-line warning when coordinates are missing */}
               {!selectedTarget.hasCoords && (
