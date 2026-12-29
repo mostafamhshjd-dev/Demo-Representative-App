@@ -40,6 +40,7 @@ import {
   formatWhatsAppUrl,
 } from '../utils/geo';
 import { formatMoney } from '../utils/formatMoney';
+import { formatAreaWithNeighborhood } from '../utils/apiAdapters';
 import {
   isValidCoordPair,
   mergeActiveRouteAndDirectTasks,
@@ -949,6 +950,19 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
                         </div>
                       )}
 
+                      {selectedTarget.stop.neighborhoodName &&
+                        !selectedTarget.address.includes(selectedTarget.stop.neighborhoodName) && (
+                          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-on-surface-variant">
+                            <Navigation className="w-3 h-3 shrink-0 text-outline" />
+                            <span>
+                              {formatAreaWithNeighborhood(
+                                selectedTarget.stop.district,
+                                selectedTarget.stop.neighborhoodName
+                              )}
+                            </span>
+                          </div>
+                        )}
+
                       <div className="flex items-center justify-between gap-2 pt-1 border-t border-outline-variant/25">
                         <div className="flex items-center gap-1.5 min-w-0">
                           <Phone className="w-3.5 h-3.5 text-primary shrink-0" />
@@ -1118,10 +1132,21 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
                           <MapPin className="w-3.5 h-3.5 shrink-0 mt-0.5 text-primary" />
                           <span className="leading-snug">
                             {selectedTarget.address}
-                            {selectedTarget.stop.district &&
-                            !selectedTarget.address.includes(selectedTarget.stop.district)
-                              ? ` — ${selectedTarget.stop.district}`
-                              : ''}
+                            {(() => {
+                              const d = selectedTarget.stop.district?.trim() || '';
+                              const nb = selectedTarget.stop.neighborhoodName?.trim() || '';
+                              const hasD = Boolean(d && selectedTarget.address.includes(d));
+                              const hasNb = Boolean(nb && selectedTarget.address.includes(nb));
+                              if (nb && !hasNb) {
+                                return hasD
+                                  ? ` — ${nb}`
+                                  : ` — ${formatAreaWithNeighborhood(d, nb)}`;
+                              }
+                              if (d && !hasD) {
+                                return ` — ${d}`;
+                              }
+                              return '';
+                            })()}
                           </span>
                         </div>
                       )}

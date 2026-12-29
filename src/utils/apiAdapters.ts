@@ -96,6 +96,58 @@ export function extractMerchantName(...sources: Array<AnyRecord | null | undefin
   return '';
 }
 
+export function extractNeighborhoodName(
+  ...sources: Array<AnyRecord | null | undefined>
+): string {
+  for (const src of sources) {
+    if (!src || typeof src !== 'object') continue;
+    const addrObj =
+      src.address && typeof src.address === 'object' ? (src.address as AnyRecord) : null;
+    const addrDataObj =
+      src.address_data && typeof src.address_data === 'object'
+        ? (src.address_data as AnyRecord)
+        : null;
+    const addrInfoObj =
+      src.address_info && typeof src.address_info === 'object'
+        ? (src.address_info as AnyRecord)
+        : null;
+    const locObj =
+      src.location && typeof src.location === 'object' ? (src.location as AnyRecord) : null;
+    const found = pickNonEmptyString(
+      src.neighborhood_name,
+      src.neighborhood,
+      src.neighborhood_ar,
+      src.receiver_neighborhood,
+      src.customer_neighborhood,
+      src.address_neighborhood,
+      src.sub_district,
+      src.sub_area,
+      addrDataObj?.neighborhood_name,
+      addrDataObj?.neighborhood,
+      addrInfoObj?.neighborhood_name,
+      addrInfoObj?.neighborhood,
+      addrObj?.neighborhood_name,
+      addrObj?.neighborhood,
+      locObj?.neighborhood_name,
+      locObj?.neighborhood
+    );
+    if (found) return found;
+  }
+  return '';
+}
+
+export function formatAreaWithNeighborhood(
+  district?: string,
+  neighborhoodName?: string
+): string {
+  const area = (district || '').trim();
+  const nb = (neighborhoodName || '').trim();
+  if (!nb) return area;
+  if (!area) return nb;
+  if (area.includes(nb)) return area;
+  return `${area} — ${nb}`;
+}
+
 export function extractCurrencySymbol(
   ...sources: Array<AnyRecord | null | undefined>
 ): string {
@@ -630,6 +682,7 @@ export function normalizeShipment(
         : undefined,
     address,
     district: String(item.district ?? item.area ?? item.city ?? item.zone ?? ''),
+    neighborhoodName: extractNeighborhoodName(item) || undefined,
     lat,
     lng,
     distanceKm: toNullableNumber(item.distance_km),

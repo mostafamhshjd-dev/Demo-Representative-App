@@ -1300,6 +1300,7 @@ export default function App() {
         setSelectedShipment({
           ...shipment,
           ...fresh,
+          neighborhoodName: fresh.neighborhoodName || shipment.neighborhoodName,
           shippingFee:
             fresh.shippingFee && fresh.shippingFee > 0 ? fresh.shippingFee : shipment.shippingFee,
         });

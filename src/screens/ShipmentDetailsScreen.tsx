@@ -18,6 +18,7 @@ import {
 import { Language, ShipmentTask } from '../types/courier';
 import { t } from '../i18n/translations';
 import { buildGoogleMapsUrl, formatWhatsAppUrl } from '../utils/geo';
+import { formatAreaWithNeighborhood } from '../utils/apiAdapters';
 
 interface ShipmentDetailsScreenProps {
   shipment: ShipmentTask;
@@ -154,7 +155,10 @@ export const ShipmentDetailsScreen: React.FC<ShipmentDetailsScreenProps> = ({
               </span>
               {shipment.customerRating && (
                 <span className="text-xs text-on-surface-variant">
-                  ★ {shipment.customerRating.toFixed(1)} · {shipment.district}
+                  ★ {shipment.customerRating.toFixed(1)}
+                  {(shipment.district || shipment.neighborhoodName)
+                    ? ` · ${formatAreaWithNeighborhood(shipment.district, shipment.neighborhoodName)}`
+                    : ''}
                 </span>
               )}
             </div>
@@ -172,7 +176,14 @@ export const ShipmentDetailsScreen: React.FC<ShipmentDetailsScreenProps> = ({
 
         <div className="flex items-start gap-2 text-on-surface-variant pt-1 border-t border-outline-variant/20">
           <MapPin className="w-4 h-4 mt-1 text-outline shrink-0" />
-          <span className="text-sm leading-relaxed">{shipment.address}</span>
+          <div className="min-w-0">
+            <span className="text-sm leading-relaxed">{shipment.address}</span>
+            {shipment.neighborhoodName && !shipment.address?.includes(shipment.neighborhoodName) && (
+              <p className="text-xs font-semibold text-on-surface-variant/90 mt-0.5">
+                {formatAreaWithNeighborhood(shipment.district, shipment.neighborhoodName)}
+              </p>
+            )}
+          </div>
         </div>
 
         {shipment.notes && (

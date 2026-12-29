@@ -8,6 +8,7 @@ import {
   ShipmentTask,
 } from '../types/courier';
 import { normalizeFinancialRoutingMode } from './deliveryAdapters';
+import { extractNeighborhoodName } from './apiAdapters';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyRecord = Record<string, any>;
@@ -836,6 +837,7 @@ export function normalizeActiveRouteResponse(raw: unknown): ActiveRouteSummary {
       s.governorate,
       shipmentObj.city
     );
+    const neighborhoodName = extractNeighborhoodName(s, shipmentObj) || undefined;
     const stopCurrency = pickStr(s.currency_symbol, s.currency, currencySymbol) || undefined;
     const notes = pickStr(s.notes, s.delivery_notes, shipmentObj.notes) || undefined;
     const distanceFromPrevKm = toFiniteNumber(
@@ -858,6 +860,7 @@ export function normalizeActiveRouteResponse(raw: unknown): ActiveRouteSummary {
       customerAltPhone,
       address,
       district,
+      neighborhoodName,
       lat,
       lng,
       distanceKm: distanceFromPrevKm,
@@ -910,6 +913,7 @@ export function normalizeActiveRouteResponse(raw: unknown): ActiveRouteSummary {
       completedAt: pickStr(s.completed_at, s.delivered_at, shipmentObj.delivered_at) || undefined,
       address,
       district,
+      neighborhoodName,
       itemsSummary,
       itemsCount,
       codAmount,
@@ -1043,6 +1047,7 @@ export function mapDirectTaskToRouteStop(task: ShipmentTask, orderNum: number): 
     createdAt: task.updatedAt,
     address: task.address || '',
     district: task.district || '',
+    neighborhoodName: task.neighborhoodName,
     itemsSummary: task.itemsSummary || '',
     itemsCount: task.itemsCount || 1,
     codAmount: task.codAmount || 0,

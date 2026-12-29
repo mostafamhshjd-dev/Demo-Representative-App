@@ -122,6 +122,7 @@ export interface ShipmentTask {
   customerRating?: number;
   address: string;
   district: string;
+  neighborhoodName?: string;
   lat: number | null;
   lng: number | null;
   distanceKm?: number | null;
@@ -335,6 +336,7 @@ export interface ActiveRouteStop {
   completedAt?: string;
   address: string;
   district: string;
+  neighborhoodName?: string;
   itemsSummary: string;
   itemsCount: number;
   codAmount: number;

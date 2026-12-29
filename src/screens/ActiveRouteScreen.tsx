@@ -29,6 +29,7 @@ import {
 } from '../types/courier';
 import { buildGoogleMapsUrl, formatDistance } from '../utils/geo';
 import { t } from '../i18n/translations';
+import { formatAreaWithNeighborhood } from '../utils/apiAdapters';
 import { StopMiniMap } from '../components/StopMiniMap';
 
 interface ActiveRouteScreenProps {
@@ -316,11 +317,13 @@ export const ActiveRouteScreen: React.FC<ActiveRouteScreenProps> = ({
                           )}
                         </div>
 
-                        {stop.district && (
+                        {(stop.district || stop.neighborhoodName) && (
                           <div className="flex items-center gap-1.5 text-[11px] text-on-surface-variant pt-1.5 border-t border-outline-variant/20">
                             <Navigation className="w-3 h-3 text-outline shrink-0" />
                             <span>{t(lang, 'dispatchGeneralArea')}:</span>
-                            <strong className="text-on-surface">{stop.district}</strong>
+                            <strong className="text-on-surface">
+                              {formatAreaWithNeighborhood(stop.district, stop.neighborhoodName)}
+                            </strong>
                           </div>
                         )}
                       </div>
