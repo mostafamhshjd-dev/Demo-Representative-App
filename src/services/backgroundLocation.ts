@@ -26,27 +26,49 @@ export interface SilentLocationOptions {
   courierUserId?: string;
 }
 
+const DEFAULT_FALLBACK_COORDS = { lat: 30.0444, lng: 31.2357 };
+
+function isDefaultFallbackPoint(pt?: GeoPoint | null): boolean {
+  if (!pt) return true;
+  if (!Number.isFinite(pt.lat) || !Number.isFinite(pt.lng)) return true;
+  if (Math.abs(pt.lat) < 0.0001 && Math.abs(pt.lng) < 0.0001) return true;
+  return (
+    Math.abs(pt.lat - DEFAULT_FALLBACK_COORDS.lat) < 0.00001 &&
+    Math.abs(pt.lng - DEFAULT_FALLBACK_COORDS.lng) < 0.00001 &&
+    pt.accuracy === undefined
+  );
+}
+
 /**
- * Capture a fresh high-accuracy GPS coordinate quickly, falling back cleanly if unavailable.
+ * Attempt a fresh high-accuracy GPS coordinate without substituting a fake fallback coordinate.
+ * Returns null if geolocation is unavailable, denied, or times out.
  */
-export async function captureFreshGps(fallback?: GeoPoint): Promise<GeoPoint> {
+export async function tryCaptureFreshGps(timeoutMs = 3500): Promise<GeoPoint | null> {
   if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
-    return fallback || { lat: 30.0444, lng: 31.2357, timestamp: Date.now() };
+    return null;
   }
   return new Promise((resolve) => {
     let settled = false;
-    const finish = (pt: GeoPoint) => {
+    const finish = (pt: GeoPoint | null) => {
       if (settled) return;
       settled = true;
       resolve(pt);
     };
     const timer = window.setTimeout(() => {
-      finish(fallback || { lat: 30.0444, lng: 31.2357, timestamp: Date.now() });
-    }, 3500);
+      finish(null);
+    }, timeoutMs);
     try {
       navigator.geolocation.getCurrentPosition(
         (pos) => {
           window.clearTimeout(timer);
+          if (
+            !Number.isFinite(pos.coords.latitude) ||
+            !Number.isFinite(pos.coords.longitude) ||
+            (Math.abs(pos.coords.latitude) < 0.0001 && Math.abs(pos.coords.longitude) < 0.0001)
+          ) {
+            finish(null);
+            return;
+          }
           finish({
             lat: pos.coords.latitude,
             lng: pos.coords.longitude,
@@ -58,24 +80,35 @@ export async function captureFreshGps(fallback?: GeoPoint): Promise<GeoPoint> {
         },
         () => {
           window.clearTimeout(timer);
-          finish(fallback || { lat: 30.0444, lng: 31.2357, timestamp: Date.now() });
+          finish(null);
         },
-        { enableHighAccuracy: true, maximumAge: 10_000, timeout: 3200 }
+        { enableHighAccuracy: true, maximumAge: 10_000, timeout: Math.max(1500, timeoutMs - 300) }
       );
     } catch {
       window.clearTimeout(timer);
-      finish(fallback || { lat: 30.0444, lng: 31.2357, timestamp: Date.now() });
+      finish(null);
     }
   });
 }
 
 /**
- * Immediately send a GPS fix to /courier/location.php (e.g., on shift start or shift end).
+ * Capture a fresh high-accuracy GPS coordinate quickly, falling back cleanly if unavailable.
+ */
+export async function captureFreshGps(fallback?: GeoPoint): Promise<GeoPoint> {
+  const realPt = await tryCaptureFreshGps(3500);
+  if (realPt) return realPt;
+  return fallback || { ...DEFAULT_FALLBACK_COORDS, timestamp: Date.now() };
+}
+
+/**
+ * Immediately send a GPS fix to /courier/location.php (e.g., on shift start, online toggle, accept, map open).
  */
 export async function pushImmediateLocation(
   pt: GeoPoint,
   meta?: { reason?: string; courierUserId?: string }
 ): Promise<void> {
+  if (!Number.isFinite(pt.lat) || !Number.isFinite(pt.lng)) return;
+  if (Math.abs(pt.lat) < 0.0001 && Math.abs(pt.lng) < 0.0001) return;
   try {
     await webstackApi.sendLocation({
       lat: pt.lat,
@@ -90,6 +123,25 @@ export async function pushImmediateLocation(
   } catch {
     // Do not block shift end / action if location endpoint has a transient failure
   }
+}
+
+/**
+ * Capture a fresh GPS point and send it IMMEDIATELY to /courier/location.php without waiting for movement.
+ * Falls back to the last real GPS point (never the fake Cairo default) if a fresh fix times out.
+ * Returns the captured point (if real) so UI state can stay in sync.
+ */
+export async function captureAndPushCurrentLocation(
+  lastKnown?: GeoPoint | null,
+  meta?: { reason?: string; courierUserId?: string; timeoutMs?: number }
+): Promise<GeoPoint | null> {
+  const freshPt = await tryCaptureFreshGps(meta?.timeoutMs ?? 4500);
+  const target = freshPt || (!isDefaultFallbackPoint(lastKnown) ? lastKnown! : null);
+  if (!target) return null;
+  await pushImmediateLocation(
+    { ...target, timestamp: freshPt ? target.timestamp : Date.now() },
+    meta
+  );
+  return target;
 }
 
 /**
@@ -197,7 +249,7 @@ export function startSilentLocationService(
           backgroundMessage: 'متصل وجاهز لاستقبال أوامر الشحن',
           requestPermissions: true,
           stale: false,
-          distanceFilter: MIN_DISTANCE_METERS,
+          distanceFilter: distanceMeters,
         },
         (location?: BgLocation, error?: CallbackError) => {
           if (disposed || error || !location) return;
@@ -223,11 +275,22 @@ export function startSilentLocationService(
     }
   };
 
+  // Push the very first real GPS fix IMMEDIATELY on startup (do not wait for movement/distanceFilter)
+  const triggerInitialImmediateFix = () => {
+    if (disposed || !uploadEnabled) return;
+    void tryCaptureFreshGps(5000).then((pt) => {
+      if (disposed || !pt) return;
+      handleIncomingPoint(pt);
+    });
+  };
+
   const isNative = Capacitor.isNativePlatform();
   if (isNative) {
     startNativeWatcher();
+    triggerInitialImmediateFix();
   } else {
     startWebFallback();
+    triggerInitialImmediateFix();
   }
 
   const runHeartbeatTick = () => {

@@ -98,6 +98,7 @@ import { CustodyScreen } from './screens/CustodyScreen';
 import { SmartMapScreen } from './screens/SmartMapScreen';
 import { ProfileScreen } from './screens/ProfileScreen';
 import {
+  captureAndPushCurrentLocation,
   captureFreshGps,
   pushImmediateLocation,
   startSilentLocationService,
@@ -391,7 +392,19 @@ export default function App() {
   tenantBrandingRef.current = tenantBranding;
   const courierRef = useRef<CourierProfile>(courier);
   courierRef.current = courier;
+  const courierLocationRef = useRef<GeoPoint>(courierLocation);
+  courierLocationRef.current = courierLocation;
+  const lastMapOpenGpsPushAtRef = useRef<number>(0);
   const dispatchActiveRef = useRef<boolean>(false);
+
+  const pushLocationImmediatelyNow = useCallback((reason: string) => {
+    void captureAndPushCurrentLocation(courierLocationRef.current, {
+      reason,
+      courierUserId: courierRef.current.id,
+    }).then((pt) => {
+      if (pt) setCourierLocation(pt);
+    });
+  }, []);
 
   const notify = useCallback(
     (text: string, variant: 'success' | 'info' | 'error' = 'success') => {
@@ -697,9 +710,14 @@ export default function App() {
     return () => setUnauthorizedHandler(null);
   }, [lang, notify]);
 
-  // Track network connectivity for normal online/offline badge
+  // Track network connectivity for normal online/offline badge & push GPS immediately when back online
   useEffect(() => {
-    const onOnline = () => setIsOnline(true);
+    const onOnline = () => {
+      setIsOnline(true);
+      if (courierRef.current.id) {
+        pushLocationImmediatelyNow('online');
+      }
+    };
     const onOffline = () => setIsOnline(false);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
@@ -707,7 +725,7 @@ export default function App() {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
     };
-  }, []);
+  }, [pushLocationImmediatelyNow]);
 
   // Fetch tasks from GET /courier/tasks.php (supports silent Smart Auto-Sync)
   const loadTasks = useCallback(
@@ -1270,6 +1288,15 @@ export default function App() {
     courier.id,
   ]);
 
+  // Immediately push GPS to /courier/location.php whenever the courier opens the map screen
+  useEffect(() => {
+    if (!isAuthenticated || !isOnline || activeTab !== 'map') return;
+    const now = Date.now();
+    if (now - lastMapOpenGpsPushAtRef.current < 3000) return;
+    lastMapOpenGpsPushAtRef.current = now;
+    pushLocationImmediatelyNow('map_open');
+  }, [isAuthenticated, isOnline, activeTab, pushLocationImmediatelyNow]);
+
   // Login Handler -> POST /auth/login.php
   const handleLoginSubmit = async (
     identifier: string,
@@ -1689,6 +1716,7 @@ export default function App() {
 
       setTasks((prev) => prev.map(applyConfirmed));
       setSelectedShipment((prev) => (prev && prev.id === task.id ? applyConfirmed(prev) : prev));
+      pushLocationImmediatelyNow('pickup_accepted');
 
       if (soundEnabled) playFeedbackChime();
       notify(
@@ -2094,11 +2122,18 @@ export default function App() {
       setDispatchRespondingAction(action);
 
       try {
+        let submitPt = courierLocationRef.current;
+        if (action === 'accept') {
+          const freshPt = await captureFreshGps(courierLocationRef.current);
+          submitPt = freshPt;
+          setCourierLocation(freshPt);
+        }
+
         await webstackApi.respondDispatchOffer({
           offer_id: offer.id,
           action,
-          lat: courierLocation.lat,
-          lng: courierLocation.lng,
+          lat: submitPt.lat,
+          lng: submitPt.lng,
           ...(offer.shipmentIds.length === 1 ? { shipment_id: offer.shipmentIds[0] } : {}),
         });
 
@@ -2106,6 +2141,11 @@ export default function App() {
         setDispatchOffers((prev) => prev.filter((item) => item.id !== offer.id));
 
         if (action === 'accept') {
+          // Immediately push current GPS to /courier/location.php so tracking icon appears right away
+          void pushImmediateLocation(submitPt, {
+            reason: 'order_accepted',
+            courierUserId: courierRef.current.id,
+          });
           if (soundEnabledRef.current) playFeedbackChime();
           notify(t(lang, 'dispatchOfferAcceptedToast'), 'success');
           setSelectedShipment(null);
@@ -2235,6 +2275,11 @@ export default function App() {
 
       try {
         const freshPt = await captureFreshGps(courierLocation);
+        setCourierLocation(freshPt);
+        void pushImmediateLocation(freshPt, {
+          reason: 'merchant_pickup',
+          courierUserId: courier.id,
+        });
         await webstackApi.confirmPickup({
           shipment_id: stop.shipmentId,
           tracking_number: stop.trackingNumber,
@@ -2494,11 +2539,16 @@ export default function App() {
       try {
         const targetShiftId = shiftId || shiftsState.currentShift?.id;
         let freshPt = courierLocation;
-        if (action === 'start' || action === 'finish') {
+        if (action === 'start' || action === 'end_break' || action === 'finish') {
           freshPt = await captureFreshGps(courierLocation);
           setCourierLocation(freshPt);
           await pushImmediateLocation(freshPt, {
-            reason: action === 'start' ? 'shift_start' : 'shift_end',
+            reason:
+              action === 'start'
+                ? 'shift_start'
+                : action === 'end_break'
+                  ? 'shift_resume'
+                  : 'shift_end',
             courierUserId: courier.id,
           });
         }
