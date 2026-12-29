@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   Building2,
+  Download,
   Eye,
   EyeOff,
   Headphones,
@@ -16,6 +17,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
 import webstackLogo from '../assets/webstack-logo.png';
 import { Language, TenantBranding } from '../types/courier';
 import { t } from '../i18n/translations';
@@ -68,6 +70,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     (lang === 'ar' ? branding?.nameAr : branding?.nameEn) || branding?.name || '';
   const displayBrandName = resolvedBrandName || (hasTenant ? '' : t(lang, 'appBrand'));
   const supportPhone = branding?.supportPhone || '';
+  const isNativeApp = (() => {
+    try {
+      return Capacitor.isNativePlatform();
+    } catch {
+      return false;
+    }
+  })();
+  const installAppUrl = cleanTenantSlug
+    ? `https://shipping-system.codix.uk/install-courier.php?c=${encodeURIComponent(cleanTenantSlug)}`
+    : 'https://shipping-system.codix.uk/install-courier.php';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -360,8 +372,22 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           </div>
         </div>
 
-        {/* Footer Version */}
-        <footer className="text-center pt-2">
+        {/* Web-only App Install Button & Footer Version */}
+        <footer className="text-center pt-2 space-y-3 w-full">
+          {!isNativeApp && (
+            <a
+              href={installAppUrl}
+              rel="noopener noreferrer"
+              className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-surface-container-low hover:bg-surface-container-high border border-primary/35 text-primary font-display text-xs sm:text-sm font-bold flex items-center justify-center gap-2 shadow-sm transition-all active:scale-[0.99]"
+            >
+              <Download className="w-4 h-4 shrink-0" />
+              <span className="leading-snug">
+                {lang === 'ar'
+                  ? 'تحميل تطبيق المندوب (أندرويد / آيفون)'
+                  : 'Download Courier App (Android / iPhone)'}
+              </span>
+            </a>
+          )}
           <div className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-full bg-surface-container-lowest border border-outline-variant/20 text-on-surface-variant text-[11px] font-medium">
             <Terminal className="w-3.5 h-3.5 text-primary" />
             <span>{hasTenant ? 'v2.4.0' : t(lang, 'footerVersion')}</span>

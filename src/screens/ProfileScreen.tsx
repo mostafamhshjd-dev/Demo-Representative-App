@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Download,
   Globe,
   Headphones,
   History,
@@ -21,12 +22,14 @@ import {
   Truck,
   X,
 } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
 import {
   CourierProfile,
   Language,
   ThemeMode,
 } from '../types/courier';
 import { t } from '../i18n/translations';
+import { getTenantSlug, getUrlTenantSlug, sanitizeTenantSlug } from '../config/api.js';
 
 interface ProfileScreenProps {
   courier: CourierProfile;
@@ -85,6 +88,17 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   );
   const weeklyLeft = Math.max(0, courier.weeklyTarget - courier.weeklyCompleted);
   const ChevronIcon = lang === 'ar' ? ChevronLeft : ChevronRight;
+  const isNativeApp = (() => {
+    try {
+      return Capacitor.isNativePlatform();
+    } catch {
+      return false;
+    }
+  })();
+  const activeTenantSlug = sanitizeTenantSlug(getUrlTenantSlug() || getTenantSlug());
+  const installAppUrl = activeTenantSlug
+    ? `https://shipping-system.codix.uk/install-courier.php?c=${encodeURIComponent(activeTenantSlug)}`
+    : 'https://shipping-system.codix.uk/install-courier.php';
 
   const confirmLogout = async () => {
     setLoggingOut(true);
@@ -441,6 +455,34 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                 </span>
                 <span className="text-xs text-on-surface-variant truncate">
                   {t(lang, 'supportCenterSub')}
+                </span>
+              </div>
+            </div>
+            <ChevronIcon className="w-4 h-4 text-on-surface-variant shrink-0" />
+          </a>
+        )}
+
+        {/* Web-only App Install Entry */}
+        {!isNativeApp && (
+          <a
+            href={installAppUrl}
+            rel="noopener noreferrer"
+            className="w-full flex items-center justify-between p-3 hover:bg-surface-container-high/60 transition rounded-xl"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-full bg-primary/15 flex items-center justify-center text-primary shrink-0">
+                <Download className="w-4 h-4" />
+              </div>
+              <div className="flex flex-col min-w-0 text-start">
+                <span className="text-sm font-bold text-on-surface truncate">
+                  {lang === 'ar'
+                    ? 'تحميل تطبيق المندوب (أندرويد / آيفون)'
+                    : 'Download Courier App (Android / iPhone)'}
+                </span>
+                <span className="text-xs text-on-surface-variant truncate">
+                  {lang === 'ar'
+                    ? 'تثبيت مباشر لأجهزة Android وiOS'
+                    : 'Direct install for Android and iOS'}
                 </span>
               </div>
             </div>
