@@ -6,6 +6,9 @@ declare module '../config/api.js' {
   export const COURIER_POLL_SECONDS: number;
   export const API_BASE_URL: string;
   export const DEFAULT_TENANT_SLUG: string;
+  export const DEFAULT_COMPANY_NAME: string;
+  export function getBakedTenantLogoUrl(): string;
+  export function isNativeOrStandalone(): boolean;
   export const BOOT_TENANT_STATE: {
     tenantSlug: string;
     switched: boolean;

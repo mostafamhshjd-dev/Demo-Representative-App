@@ -1,4 +1,5 @@
 // WebStack Courier API Configuration, Multi-Tenant Slug Isolation & White-Label Branding
+import { Capacitor } from '@capacitor/core';
 
 // مدة التحديث التلقائي للبيانات والمهام بالثواني — غيّر الرقم إلى 15 عند النقل إلى VPS
 export const COURIER_POLL_SECONDS = 60;
@@ -10,8 +11,54 @@ export const API_BASE_URL = (
 ).replace(/\/+$/, '');
 
 export const DEFAULT_TENANT_SLUG = sanitizeTenantSlug(
-  import.meta.env.VITE_DEFAULT_TENANT_SLUG || import.meta.env.VITE_TENANT_SLUG || ''
+  import.meta.env.VITE_TENANT_CODE ||
+    import.meta.env.VITE_DEFAULT_TENANT_SLUG ||
+    import.meta.env.VITE_TENANT_SLUG ||
+    ''
 );
+
+export const DEFAULT_COMPANY_NAME = String(
+  import.meta.env.VITE_COMPANY_NAME || import.meta.env.VITE_APP_NAME || ''
+).trim();
+
+/**
+ * Local bundled tenant logo copied into public/tenant-logo.png during tenant builds.
+ */
+export function getBakedTenantLogoUrl() {
+  const base = import.meta.env.BASE_URL || './';
+  return `${base.endsWith('/') ? base : `${base}/`}tenant-logo.png`;
+}
+
+/**
+ * Returns true when running inside a native Capacitor app (Android/iOS)
+ * or an installed PWA standalone window.
+ */
+export function isNativeOrStandalone() {
+  try {
+    if (Capacitor.isNativePlatform()) return true;
+  } catch {
+    // Ignore when Capacitor bridge is unavailable
+  }
+  if (typeof window === 'undefined') return false;
+  try {
+    if (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) {
+      return true;
+    }
+    if (window.matchMedia && window.matchMedia('(display-mode: fullscreen)').matches) {
+      return true;
+    }
+    if (
+      typeof window.navigator !== 'undefined' &&
+      'standalone' in window.navigator &&
+      window.navigator.standalone === true
+    ) {
+      return true;
+    }
+  } catch {
+    // Ignore matchMedia errors
+  }
+  return false;
+}
 
 export const STORAGE_KEYS = {
   TOKEN: 'webstack_courier_token',
@@ -446,7 +493,7 @@ export function getTenantManifestUrl(slug) {
 
 /**
  * Authenticated HTTP helper for WebStack Courier API.
- * Automatically injects X-Tenant-Slug, Authorization: Bearer <token>, X-Auth-Token,
+ * Automatically injects ?c=, X-Tenant-Code, X-Tenant-Slug, Authorization: Bearer <token>, X-Auth-Token,
  * handles InfinityFree __test / aes.js challenge safely, and handles HTTP 401/422.
  *
  * @param {string} endpoint - Endpoint path, e.g. '/courier/tasks.php'
@@ -466,6 +513,10 @@ export async function apiRequest(endpoint, options = {}) {
     ? endpoint
     : `${API_BASE_URL}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
 
+  const activeTenantSlug = sanitizeTenantSlug(
+    explicitTenantSlug !== undefined ? explicitTenantSlug : getTenantSlug()
+  );
+
   const params = new URLSearchParams();
   if (query && typeof query === 'object') {
     Object.entries(query).forEach(([key, val]) => {
@@ -473,6 +524,9 @@ export async function apiRequest(endpoint, options = {}) {
         params.append(key, String(val));
       }
     });
+  }
+  if (activeTenantSlug && !params.has('c') && !/[?&]c=/.test(url)) {
+    params.set('c', activeTenantSlug);
   }
   params.set('_t', String(Date.now()));
   const qs = params.toString();
@@ -485,10 +539,8 @@ export async function apiRequest(endpoint, options = {}) {
     ...customHeaders,
   };
 
-  const activeTenantSlug = sanitizeTenantSlug(
-    explicitTenantSlug !== undefined ? explicitTenantSlug : getTenantSlug()
-  );
   if (activeTenantSlug) {
+    headers['X-Tenant-Code'] = activeTenantSlug;
     headers['X-Tenant-Slug'] = activeTenantSlug;
   }
 
@@ -553,9 +605,9 @@ export async function apiRequest(endpoint, options = {}) {
   let response;
   try {
     response = await fetch(url, {
-      credentials: 'include',
       cache: 'no-store',
       ...rest,
+      credentials: 'omit',
       headers,
       body: isFormData
         ? body

@@ -3,6 +3,7 @@ import { Building2, ChevronLeft, ChevronRight, ShieldAlert } from 'lucide-react'
 import webstackLogo from '../assets/webstack-logo.png';
 import { CourierProfile, Language, TenantBranding } from '../types/courier';
 import { t } from '../i18n/translations';
+import { DEFAULT_COMPANY_NAME, getBakedTenantLogoUrl } from '../config/api.js';
 
 interface AppHeaderProps {
   title: string;
@@ -34,22 +35,35 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   onAvatarClick,
 }) => {
   const [logoError, setLogoError] = useState(false);
+  const [bakedLogoError, setBakedLogoError] = useState(false);
 
   useEffect(() => {
     setLogoError(false);
   }, [branding?.logoUrl]);
 
   const hasTenant = Boolean((tenantSlug || branding?.slug || '').trim());
-  const isBrandingPending = hasTenant && brandingLoading && !branding?.name && !branding?.logoUrl;
+  const bakedTenantLogoUrl = getBakedTenantLogoUrl();
   const resolvedBrandName =
     (lang === 'ar' ? branding?.nameAr : branding?.nameEn) || branding?.name || '';
   const activeLogoSrc =
     branding?.logoUrl && !logoError
       ? branding.logoUrl
-      : !hasTenant
-        ? webstackLogo
-        : '';
-  const brandShortName = resolvedBrandName || (hasTenant ? '' : t(lang, 'appShort'));
+      : hasTenant && !bakedLogoError
+        ? bakedTenantLogoUrl
+        : !hasTenant
+          ? webstackLogo
+          : '';
+  const brandShortName =
+    resolvedBrandName || (hasTenant ? DEFAULT_COMPANY_NAME : t(lang, 'appShort'));
+  const isBrandingPending =
+    hasTenant && brandingLoading && !brandShortName && !activeLogoSrc;
+  const handleLogoError = () => {
+    if (branding?.logoUrl && !logoError) {
+      setLogoError(true);
+    } else {
+      setBakedLogoError(true);
+    }
+  };
 
   const initials = String(courier?.name || '')
     .trim()
@@ -83,7 +97,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
               <img
                 src={activeLogoSrc}
                 alt={brandShortName || 'Company Logo'}
-                onError={() => setLogoError(true)}
+                onError={handleLogoError}
                 className="w-full h-full object-contain"
               />
             </div>

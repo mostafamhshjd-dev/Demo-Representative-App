@@ -116,7 +116,9 @@ jobs:
           const appId = `uk.codix.shipping.courier.${pkgSuffix}`;
           const companyName = cleanLine(process.env.INPUT_COMPANY_NAME);
           const appName = cleanLine(process.env.INPUT_APP_NAME) || companyName || 'WebStack Courier';
-          const iconUrl = cleanLine(process.env.INPUT_ICON_512_URL) || cleanLine(process.env.INPUT_LOGO_URL);
+          const rawLogoUrl = cleanLine(process.env.INPUT_LOGO_URL);
+          const iconUrl = cleanLine(process.env.INPUT_ICON_512_URL) || rawLogoUrl;
+          const logoUrl = rawLogoUrl || iconUrl;
           const branchMode = cleanLine(process.env.INPUT_BRANCH_MODE).toLowerCase();
           const apiBaseUrl = (cleanLine(process.env.INPUT_API_BASE_URL) || 'https://shipping-system.codix.uk/api/v1')
             .replace(/\/+$/, '');
@@ -138,6 +140,7 @@ jobs:
           fs.appendFileSync(outFile, `app_name=${appName}\n`);
           fs.appendFileSync(outFile, `app_id=${appId}\n`);
           fs.appendFileSync(outFile, `icon_url=${iconUrl}\n`);
+          fs.appendFileSync(outFile, `logo_url=${logoUrl}\n`);
           fs.appendFileSync(outFile, `branch_mode=${branchMode}\n`);
           fs.appendFileSync(outFile, `api_base_url=${apiBaseUrl}\n`);
 
@@ -159,12 +162,85 @@ jobs:
             node scripts/ensure-android-permissions.mjs --prepare-assets
           fi
 
+      - name: Embed Tenant Logo in Public Assets (public/tenant-logo.png)
+        env:
+          TENANT_SLUG: ${{ steps.config.outputs.tenant_slug }}
+          LOGO_URL: ${{ steps.config.outputs.logo_url }}
+          ICON_URL: ${{ steps.config.outputs.icon_url }}
+        run: |
+          python3 - <<'EOF'
+          import io
+          import os
+          import urllib.request
+          from PIL import Image
+
+          slug = os.environ.get('TENANT_SLUG', '').strip()
+          logo_url = os.environ.get('LOGO_URL', '').strip()
+          icon_url = os.environ.get('ICON_URL', '').strip()
+          os.makedirs('public', exist_ok=True)
+          dest = os.path.join('public', 'tenant-logo.png')
+
+          def try_save_png_from_bytes(data, label):
+              try:
+                  with Image.open(io.BytesIO(data)) as img:
+                      img.convert('RGBA').save(dest, 'PNG')
+                      print(f'Embedded tenant logo into {dest} from {label} ({img.size[0]}x{img.size[1]})')
+                      return True
+              except Exception as exc:
+                  print(f'::warning::Could not decode image from {label}: {exc}')
+                  return False
+
+          def try_save_png_from_file(path):
+              if not path or not os.path.isfile(path):
+                  return False
+              try:
+                  with Image.open(path) as img:
+                      img.convert('RGBA').save(dest, 'PNG')
+                      print(f'Embedded tenant logo into {dest} from {path} ({img.size[0]}x{img.size[1]})')
+                      return True
+              except Exception as exc:
+                  print(f'::warning::Could not read image from {path}: {exc}')
+                  return False
+
+          saved = False
+          if logo_url and logo_url != icon_url and logo_url.lower().startswith(('https://', 'http://')):
+              try:
+                  req = urllib.request.Request(logo_url, headers={'User-Agent': 'WebStackBuild/1.0'})
+                  with urllib.request.urlopen(req, timeout=20) as resp:
+                      saved = try_save_png_from_bytes(resp.read(), logo_url)
+              except Exception as exc:
+                  print(f'::warning::Failed to download logo_url ({logo_url}): {exc}')
+
+          if not saved:
+              for candidate in (
+                  f'assets/playstore-icon-512-{slug}.png' if slug else '',
+                  'assets/icon-only.png',
+                  'public/webstack-logo.png',
+              ):
+                  if try_save_png_from_file(candidate):
+                      saved = True
+                      break
+
+          if not saved and icon_url and icon_url.lower().startswith(('https://', 'http://')):
+              try:
+                  req = urllib.request.Request(icon_url, headers={'User-Agent': 'WebStackBuild/1.0'})
+                  with urllib.request.urlopen(req, timeout=20) as resp:
+                      saved = try_save_png_from_bytes(resp.read(), icon_url)
+              except Exception as exc:
+                  print(f'::warning::Failed to download icon_url ({icon_url}): {exc}')
+
+          if not saved:
+              print('::warning::No tenant logo image could be embedded into public/tenant-logo.png.')
+          EOF
+
       - name: Build Web Bundle (Vite)
         env:
           VITE_BASE_PATH: './'
           VITE_API_BASE_URL: ${{ steps.config.outputs.api_base_url }}
+          VITE_TENANT_CODE: ${{ steps.config.outputs.tenant_slug }}
           VITE_DEFAULT_TENANT_SLUG: ${{ steps.config.outputs.tenant_slug }}
           VITE_TENANT_SLUG: ${{ steps.config.outputs.tenant_slug }}
+          VITE_COMPANY_NAME: ${{ steps.config.outputs.company_name }}
           VITE_APP_NAME: ${{ steps.config.outputs.app_name }}
           VITE_BRANCH_MODE: ${{ steps.config.outputs.branch_mode }}
         run: npm run build

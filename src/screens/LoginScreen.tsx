@@ -17,11 +17,15 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { Capacitor } from '@capacitor/core';
 import webstackLogo from '../assets/webstack-logo.png';
 import { Language, TenantBranding } from '../types/courier';
 import { t } from '../i18n/translations';
-import { sanitizeTenantSlug } from '../config/api.js';
+import {
+  DEFAULT_COMPANY_NAME,
+  getBakedTenantLogoUrl,
+  isNativeOrStandalone,
+  sanitizeTenantSlug,
+} from '../config/api.js';
 
 interface LoginScreenProps {
   lang: Language;
@@ -51,6 +55,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showSupportModal, setShowSupportModal] = useState(false);
   const [logoError, setLogoError] = useState(false);
+  const [bakedLogoError, setBakedLogoError] = useState(false);
 
   useEffect(() => {
     setLogoError(false);
@@ -58,25 +63,30 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
   const cleanTenantSlug = sanitizeTenantSlug(tenantSlug);
   const hasTenant = Boolean(cleanTenantSlug);
-  const isBrandingPending =
-    hasTenant && brandingLoading && !branding?.name && !branding?.logoUrl;
+  const bakedTenantLogoUrl = getBakedTenantLogoUrl();
   const activeLogoSrc =
     branding?.logoUrl && !logoError
       ? branding.logoUrl
-      : !hasTenant
-        ? webstackLogo
-        : '';
+      : hasTenant && !bakedLogoError
+        ? bakedTenantLogoUrl
+        : !hasTenant
+          ? webstackLogo
+          : '';
   const resolvedBrandName =
     (lang === 'ar' ? branding?.nameAr : branding?.nameEn) || branding?.name || '';
-  const displayBrandName = resolvedBrandName || (hasTenant ? '' : t(lang, 'appBrand'));
-  const supportPhone = branding?.supportPhone || '';
-  const isNativeApp = (() => {
-    try {
-      return Capacitor.isNativePlatform();
-    } catch {
-      return false;
+  const displayBrandName =
+    resolvedBrandName || (hasTenant ? DEFAULT_COMPANY_NAME : t(lang, 'appBrand'));
+  const isBrandingPending =
+    hasTenant && brandingLoading && !displayBrandName && !activeLogoSrc;
+  const handleLogoError = () => {
+    if (branding?.logoUrl && !logoError) {
+      setLogoError(true);
+    } else {
+      setBakedLogoError(true);
     }
-  })();
+  };
+  const supportPhone = branding?.supportPhone || '';
+  const isInstalledApp = isNativeOrStandalone();
   const installAppUrl = cleanTenantSlug
     ? `https://shipping-system.codix.uk/install-courier.php?c=${encodeURIComponent(cleanTenantSlug)}`
     : 'https://shipping-system.codix.uk/install-courier.php';
@@ -158,7 +168,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   };
 
   return (
-    <main className="min-h-dvh w-full bg-surface text-on-surface flex flex-col justify-between relative overflow-hidden pt-safe pb-safe">
+    <main className="min-h-dvh w-full bg-surface text-on-surface flex flex-col justify-between relative overflow-hidden pt-[max(env(safe-area-inset-top,0px),1rem)] pb-[max(env(safe-area-inset-bottom,0px),0.75rem)]">
       {/* Subtle Ambient Cockpit Aura */}
       <div className="absolute -top-24 right-1/2 translate-x-1/2 w-80 h-80 bg-primary/12 rounded-full blur-3xl pointer-events-none" />
       <div className="absolute top-1/2 left-0 w-64 h-64 bg-secondary/8 rounded-full blur-3xl pointer-events-none" />
@@ -200,7 +210,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 <img
                   src={activeLogoSrc}
                   alt={displayBrandName || 'Company Logo'}
-                  onError={() => setLogoError(true)}
+                  onError={handleLogoError}
                   className="w-full h-full object-contain"
                 />
               </div>
@@ -374,7 +384,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
         {/* Web-only App Install Button & Footer Version */}
         <footer className="text-center pt-2 space-y-3 w-full">
-          {!isNativeApp && (
+          {!isInstalledApp && (
             <a
               href={installAppUrl}
               rel="noopener noreferrer"

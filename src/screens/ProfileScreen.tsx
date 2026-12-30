@@ -22,14 +22,18 @@ import {
   Truck,
   X,
 } from 'lucide-react';
-import { Capacitor } from '@capacitor/core';
 import {
   CourierProfile,
   Language,
   ThemeMode,
 } from '../types/courier';
 import { t } from '../i18n/translations';
-import { getTenantSlug, getUrlTenantSlug, sanitizeTenantSlug } from '../config/api.js';
+import {
+  getTenantSlug,
+  getUrlTenantSlug,
+  isNativeOrStandalone,
+  sanitizeTenantSlug,
+} from '../config/api.js';
 
 interface ProfileScreenProps {
   courier: CourierProfile;
@@ -88,13 +92,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   );
   const weeklyLeft = Math.max(0, courier.weeklyTarget - courier.weeklyCompleted);
   const ChevronIcon = lang === 'ar' ? ChevronLeft : ChevronRight;
-  const isNativeApp = (() => {
-    try {
-      return Capacitor.isNativePlatform();
-    } catch {
-      return false;
-    }
-  })();
+  const isInstalledApp = isNativeOrStandalone();
   const activeTenantSlug = sanitizeTenantSlug(getUrlTenantSlug() || getTenantSlug());
   const installAppUrl = activeTenantSlug
     ? `https://shipping-system.codix.uk/install-courier.php?c=${encodeURIComponent(activeTenantSlug)}`
@@ -463,7 +461,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
         )}
 
         {/* Web-only App Install Entry */}
-        {!isNativeApp && (
+        {!isInstalledApp && (
           <a
             href={installAppUrl}
             rel="noopener noreferrer"
