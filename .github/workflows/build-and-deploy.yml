@@ -204,11 +204,11 @@ jobs:
           VITE_TENANT_SLUG: ${{ steps.whitelabel.outputs.tenant_slug }}
         run: npm run build
 
-      - name: Setup Java 17
+      - name: Setup Java 21
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
       - name: Initialize & Sync Capacitor Android
         run: |
