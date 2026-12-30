@@ -307,6 +307,14 @@ export interface ShiftSettlementRecord {
   status: 'settled' | 'verified';
 }
 
+export interface AppUpdateInfo {
+  versionCode: number;
+  versionName: string;
+  apkUrl?: string;
+  releaseNotes?: string;
+  forceUpdate: boolean;
+}
+
 export interface TenantBranding {
   slug: string;
   name: string;
@@ -317,6 +325,7 @@ export interface TenantBranding {
   currencySymbol?: string;
   apkUrl?: string;
   supportPhone?: string;
+  courierUpdate?: AppUpdateInfo;
   branchMode?: BranchMode;
   isSingleBranch?: boolean;
   liveMapEnabled?: boolean;

@@ -27,6 +27,56 @@ export interface SilentLocationOptions {
 }
 
 const DEFAULT_FALLBACK_COORDS = { lat: 30.0444, lng: 31.2357 };
+const LAST_REAL_GPS_KEY = 'ws_last_real_gps';
+
+export function saveLastRealGps(pt: GeoPoint): void {
+  if (typeof window === 'undefined') return;
+  if (!Number.isFinite(pt.lat) || !Number.isFinite(pt.lng)) return;
+  if (Math.abs(pt.lat) < 0.0001 && Math.abs(pt.lng) < 0.0001) return;
+  try {
+    localStorage.setItem(
+      LAST_REAL_GPS_KEY,
+      JSON.stringify({
+        lat: pt.lat,
+        lng: pt.lng,
+        accuracy: pt.accuracy,
+        heading: pt.heading ?? null,
+        speed: pt.speed ?? null,
+        timestamp: pt.timestamp || Date.now(),
+      })
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function getCachedLastGps(): GeoPoint | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(LAST_REAL_GPS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<GeoPoint>;
+    if (
+      typeof parsed?.lat !== 'number' ||
+      typeof parsed?.lng !== 'number' ||
+      !Number.isFinite(parsed.lat) ||
+      !Number.isFinite(parsed.lng) ||
+      (Math.abs(parsed.lat) < 0.0001 && Math.abs(parsed.lng) < 0.0001)
+    ) {
+      return null;
+    }
+    return {
+      lat: parsed.lat,
+      lng: parsed.lng,
+      accuracy: typeof parsed.accuracy === 'number' ? parsed.accuracy : undefined,
+      heading: typeof parsed.heading === 'number' ? parsed.heading : null,
+      speed: typeof parsed.speed === 'number' ? parsed.speed : null,
+      timestamp: typeof parsed.timestamp === 'number' ? parsed.timestamp : Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
 
 function isDefaultFallbackPoint(pt?: GeoPoint | null): boolean {
   if (!pt) return true;
@@ -69,14 +119,16 @@ export async function tryCaptureFreshGps(timeoutMs = 3500): Promise<GeoPoint | n
             finish(null);
             return;
           }
-          finish({
+          const pt: GeoPoint = {
             lat: pos.coords.latitude,
             lng: pos.coords.longitude,
             accuracy: pos.coords.accuracy,
             heading: pos.coords.heading,
             speed: pos.coords.speed,
             timestamp: pos.timestamp || Date.now(),
-          });
+          };
+          saveLastRealGps(pt);
+          finish(pt);
         },
         () => {
           window.clearTimeout(timer);
@@ -207,6 +259,7 @@ export function startSilentLocationService(
   const handleIncomingPoint = (pt: GeoPoint) => {
     if (disposed) return;
     latestPoint = pt;
+    saveLastRealGps(pt);
     onPosition(pt);
     pushToServerIfDue(pt, lastSentAt === 0);
   };

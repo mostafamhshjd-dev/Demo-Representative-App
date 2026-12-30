@@ -1,5 +1,7 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import {
+  APP_VERSION_CODE,
   BOOT_TENANT_STATE,
   clearAuthSession,
   COURIER_POLL_SECONDS,
@@ -48,6 +50,7 @@ import {
 } from './data/previewData';
 import {
   extractAuthPayload,
+  formatAreaWithNeighborhood,
   normalizeCustodyResponse,
   normalizeShipment,
   normalizeTasksResponse,
@@ -72,6 +75,7 @@ import { t } from './i18n/translations';
 import { AppHeader } from './components/AppHeader';
 import { BottomNav } from './components/BottomNav';
 import { DispatchOfferModal } from './components/DispatchOfferModal';
+import { UpdatePromptModal } from './components/UpdatePromptModal';
 import {
   EmergencyOtpModal,
   SosHandoffSubmitPayload,
@@ -100,9 +104,15 @@ import { ProfileScreen } from './screens/ProfileScreen';
 import {
   captureAndPushCurrentLocation,
   captureFreshGps,
+  getCachedLastGps,
   pushImmediateLocation,
   startSilentLocationService,
 } from './services/backgroundLocation';
+import {
+  announceNewOrder,
+  stopVoiceAlerts,
+  unlockAudioAlerts,
+} from './services/voiceAlerts';
 
 // Lazy-load MapLibre GL map so single/multi tenants never download it
 const DeliveryMapScreen = React.lazy(() => import('./screens/DeliveryMapScreen'));
@@ -360,7 +370,11 @@ export default function App() {
   const [focusedMapTaskId, setFocusedMapTaskId] = useState<string | null>(null);
   const [receivedTransfersCustody, setReceivedTransfersCustody] = useState<CustodyParcel[]>([]);
 
-  const [courierLocation, setCourierLocation] = useState<GeoPoint>(DEFAULT_CAIRO_COORDS);
+  const [courierLocation, setCourierLocation] = useState<GeoPoint>(
+    () => getCachedLastGps() || DEFAULT_CAIRO_COORDS
+  );
+  const [dismissedUpdateCode, setDismissedUpdateCode] = useState<number>(0);
+  const lastVersionCheckAtRef = useRef<number>(0);
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
@@ -554,6 +568,59 @@ export default function App() {
     }
     void lookupTenantBranding(tenantSlug);
   }, [tenantSlug, lookupTenantBranding]);
+
+  // Unlock Web Audio API on first user gesture so pocket/order alerts play reliably
+  useEffect(() => {
+    const handleFirstGesture = () => {
+      unlockAudioAlerts();
+    };
+    window.addEventListener('pointerdown', handleFirstGesture, { once: true, passive: true });
+    window.addEventListener('touchstart', handleFirstGesture, { once: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleFirstGesture);
+      window.removeEventListener('touchstart', handleFirstGesture);
+    };
+  }, []);
+
+  // Re-check branding/app_versions when returning from background (Android Native only)
+  useEffect(() => {
+    const isAndroidNative = (() => {
+      try {
+        return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+      } catch {
+        return false;
+      }
+    })();
+    if (!isAndroidNative || !tenantSlug) return;
+
+    const handleVisibility = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastVersionCheckAtRef.current < 30000) return;
+      lastVersionCheckAtRef.current = now;
+      void lookupTenantBranding(tenantSlug);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, [tenantSlug, lookupTenantBranding]);
+
+  // Compute Play Store-style in-app update prompt (Android Native only)
+  const availableUpdate = useMemo(() => {
+    const isAndroidNative = (() => {
+      try {
+        return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+      } catch {
+        return false;
+      }
+    })();
+    if (!isAndroidNative) return null;
+    const update = tenantBranding?.courierUpdate;
+    if (!update || !update.apkUrl) return null;
+    if (update.versionCode <= APP_VERSION_CODE) return null;
+    if (!update.forceUpdate && dismissedUpdateCode === update.versionCode) return null;
+    return update;
+  }, [tenantBranding?.courierUpdate, dismissedUpdateCode]);
 
   // Dynamically sync document.title, favicon, apple-touch-icon & manifest URL for White-Label PWA
   useEffect(() => {
@@ -779,6 +846,7 @@ export default function App() {
         ];
 
         if (tasksBaselineReadyRef.current) {
+          const newTasks = incomingActive.filter((item) => !knownTaskIdsRef.current.has(item.id));
           let newCount = 0;
           allIncomingIds.forEach((taskId) => {
             if (!knownTaskIdsRef.current.has(taskId)) {
@@ -786,16 +854,18 @@ export default function App() {
             }
           });
           if (newCount > 0) {
-            try {
-              if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-                navigator.vibrate([120, 60, 120]);
-              }
-            } catch {
-              // Ignore vibration restrictions
-            }
-            if (soundEnabledRef.current) {
-              playFeedbackChime();
-            }
+            const firstNew = newTasks[0];
+            announceNewOrder({
+              merchantName: firstNew?.merchantName,
+              area: firstNew
+                ? formatAreaWithNeighborhood(
+                    firstNew.district || firstNew.address,
+                    firstNew.neighborhoodName
+                  )
+                : undefined,
+              lang,
+              soundEnabled: soundEnabledRef.current,
+            });
             notify(
               newCount === 1
                 ? t(lang, 'newTaskArrived')
@@ -1389,7 +1459,12 @@ export default function App() {
       } catch {
         // ignore
       }
-      if (next) playFeedbackChime();
+      if (next) {
+        unlockAudioAlerts();
+        playFeedbackChime();
+      } else {
+        stopVoiceAlerts();
+      }
       return next;
     });
   };
@@ -2034,25 +2109,23 @@ export default function App() {
           notify(t(lang, 'dispatchOfferTaken'), 'info');
         }
 
-        let hasBrandNew = false;
+        const newOffers: DispatchOffer[] = [];
         validOffers.forEach((offer) => {
           if (!alertedOfferIdsRef.current.has(offer.id)) {
             alertedOfferIdsRef.current.add(offer.id);
-            hasBrandNew = true;
+            newOffers.push(offer);
           }
         });
 
-        if (hasBrandNew) {
-          try {
-            if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-              navigator.vibrate([220, 100, 220, 100, 320]);
-            }
-          } catch {
-            // Ignore vibration restrictions
-          }
-          if (soundEnabledRef.current) {
-            playDispatchOfferAlert();
-          }
+        if (newOffers.length > 0) {
+          const firstOffer = newOffers[0];
+          const firstOrder = firstOffer.orders?.[0];
+          announceNewOrder({
+            merchantName: firstOffer.merchantName,
+            area: firstOffer.generalArea || firstOrder?.address,
+            lang,
+            soundEnabled: soundEnabledRef.current,
+          });
         }
 
         setDispatchOffers((prev) => {
@@ -3087,6 +3160,11 @@ export default function App() {
           onToggleLanguage={setLang}
           onLoginSubmit={handleLoginSubmit}
         />
+        <UpdatePromptModal
+          update={availableUpdate}
+          lang={lang}
+          onDismiss={() => setDismissedUpdateCode(availableUpdate?.versionCode || 0)}
+        />
       </>
     );
   }
@@ -3228,6 +3306,8 @@ export default function App() {
               courierLocation={courierLocation}
               currencySymbol={activeCurrencySymbol}
               lang={lang}
+              soundEnabled={soundEnabled}
+              onToggleSound={handleToggleSound}
               focusedStopId={focusedMapTaskId}
               pickedUpStopIds={pickedUpStopIds}
               confirmingPickupStopId={confirmingRoutePickupId}
@@ -3404,6 +3484,13 @@ export default function App() {
         onClose={() => setOutcomeTarget(null)}
         onSubmit={handleOutcomeSubmit}
         onNotify={notify}
+      />
+
+      {/* Play Store-style In-App Auto-Update Modal (Android Native only) */}
+      <UpdatePromptModal
+        update={availableUpdate}
+        lang={lang}
+        onDismiss={() => setDismissedUpdateCode(availableUpdate?.versionCode || 0)}
       />
     </div>
   );

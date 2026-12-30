@@ -21,6 +21,10 @@ export const DEFAULT_COMPANY_NAME = String(
   import.meta.env.VITE_COMPANY_NAME || import.meta.env.VITE_APP_NAME || ''
 ).trim();
 
+const rawVersionCode = Number.parseInt(String(import.meta.env.VITE_APP_VERSION_CODE || '1'), 10);
+export const APP_VERSION_CODE = Number.isFinite(rawVersionCode) && rawVersionCode > 0 ? rawVersionCode : 1;
+export const APP_VERSION_NAME = String(import.meta.env.VITE_APP_VERSION_NAME || '2.4.0').trim() || '2.4.0';
+
 /**
  * Local bundled tenant logo copied into public/tenant-logo.png during tenant builds.
  */
@@ -438,6 +442,71 @@ export function normalizeTenantBranding(raw, fallbackSlug = '') {
     b.support_phone ?? b.dispatcher_phone ?? b.branch_phone ?? b.phone ?? ''
   ).trim();
 
+  const rawAppVersions =
+    b.app_versions && typeof b.app_versions === 'object'
+      ? b.app_versions
+      : raw && typeof raw === 'object' && raw.app_versions && typeof raw.app_versions === 'object'
+        ? raw.app_versions
+        : raw && typeof raw === 'object' && raw.data && raw.data.app_versions && typeof raw.data.app_versions === 'object'
+          ? raw.data.app_versions
+          : null;
+  const rawCourierVersion =
+    rawAppVersions && rawAppVersions.courier && typeof rawAppVersions.courier === 'object'
+      ? rawAppVersions.courier
+      : b.courier_version && typeof b.courier_version === 'object'
+        ? b.courier_version
+        : null;
+
+  let courierUpdate;
+  if (rawCourierVersion) {
+    const parsedCode = Number.parseInt(
+      String(
+        rawCourierVersion.version_code ??
+          rawCourierVersion.versionCode ??
+          rawCourierVersion.build_number ??
+          0
+      ),
+      10
+    );
+    const parsedName = String(
+      rawCourierVersion.version_name ??
+        rawCourierVersion.versionName ??
+        rawCourierVersion.version ??
+        ''
+    ).trim();
+    const updateApkRaw = String(
+      rawCourierVersion.apk_url ??
+        rawCourierVersion.download_url ??
+        rawCourierVersion.url ??
+        apkRaw ??
+        ''
+    ).trim();
+    const releaseNotes = String(
+      rawCourierVersion.release_notes ??
+        rawCourierVersion.releaseNotes ??
+        rawCourierVersion.notes ??
+        rawCourierVersion.changelog ??
+        rawCourierVersion.message ??
+        ''
+    ).trim();
+    const forceUpdate =
+      parseOptionalBoolean(
+        rawCourierVersion.force_update ??
+          rawCourierVersion.forceUpdate ??
+          rawCourierVersion.mandatory
+      ) === true;
+
+    if (Number.isFinite(parsedCode) && parsedCode > 0) {
+      courierUpdate = {
+        versionCode: parsedCode,
+        versionName: parsedName || String(parsedCode),
+        apkUrl: resolveApiAssetUrl(updateApkRaw) || apkUrl || undefined,
+        releaseNotes: releaseNotes || undefined,
+        forceUpdate,
+      };
+    }
+  }
+
   const modeFlags = extractTenantModeFlags(b, raw);
 
   return {
@@ -450,6 +519,7 @@ export function normalizeTenantBranding(raw, fallbackSlug = '') {
     currencySymbol: currencySymbol || undefined,
     apkUrl: apkUrl || undefined,
     supportPhone: supportPhone || undefined,
+    ...(courierUpdate ? { courierUpdate } : {}),
     ...modeFlags,
   };
 }

@@ -25,6 +25,8 @@ import {
   Route,
   Store,
   User,
+  Volume2,
+  VolumeX,
   X,
   XCircle,
 } from 'lucide-react';
@@ -49,6 +51,12 @@ import {
   isValidCoordPair,
   mergeActiveRouteAndDirectTasks,
 } from '../utils/dispatchAdapters';
+import { getCachedLastGps } from '../services/backgroundLocation';
+import {
+  formatOsrmStepPrompt,
+  OsrmVoiceStep,
+  speakVoicePrompt,
+} from '../services/voiceAlerts';
 
 const OSM_TILE_URL = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
 const ESRI_SATELLITE_URL =
@@ -58,6 +66,7 @@ interface OsrmRouteResult {
   coords: Array<[number, number]>; // Leaflet [lat, lng]
   distanceKm: number;
   durationMin: number;
+  steps: OsrmVoiceStep[];
 }
 
 const osrmRouteCache = new Map<string, OsrmRouteResult>();
@@ -79,29 +88,39 @@ function createCourierIcon(): L.DivIcon {
   });
 }
 
+const STORE_SVG_ICON =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">' +
+  '<path d="m2 7 4.41-4.41A2 2 0 0 1 7.83 2h8.34a2 2 0 0 1 1.42.59L22 7"/>' +
+  '<path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/>' +
+  '<path d="M15 22v-4a2 2 0 0 0-2-2h-2a2 2 0 0 0-2 2v4"/>' +
+  '<path d="M2 7h20"/>' +
+  '<path d="M22 7v3a2 2 0 0 1-2 2v0a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 16 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 12 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 8 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 4 12v0a2 2 0 0 1-2-2V7"/>' +
+  '</svg>';
+
 function createTargetIcon(
   kind: 'merchant' | 'customer',
   labelText: string,
   isSelected: boolean
 ): L.DivIcon {
+  const innerHtml = kind === 'merchant' ? STORE_SVG_ICON : labelText;
   if (isSelected) {
-    const bg = kind === 'merchant' ? 'bg-amber-500' : 'bg-emerald-500';
+    const bg = kind === 'merchant' ? 'bg-orange-500' : 'bg-emerald-500';
     const ring =
       kind === 'merchant'
-        ? 'ring-4 ring-amber-300/75 shadow-[0_0_20px_rgba(245,158,11,0.65)]'
-        : 'ring-4 ring-emerald-300/75 shadow-[0_0_20px_rgba(16,185,129,0.65)]';
+        ? 'ring-4 ring-orange-300/80 shadow-lg'
+        : 'ring-4 ring-emerald-300/80 shadow-lg';
     return L.divIcon({
       className: 'ws-delivery-target-pin',
-      html: `<div class="flex items-center justify-center w-11 h-11 rounded-full border-[3px] border-white font-extrabold text-sm text-white transition-transform scale-105 ${bg} ${ring}">${labelText}</div>`,
+      html: `<div class="flex items-center justify-center w-11 h-11 rounded-full border-[3px] border-white font-extrabold text-sm text-white ${bg} ${ring}">${innerHtml}</div>`,
       iconSize: [44, 44],
       iconAnchor: [22, 22],
     });
   }
 
-  const mutedBg = kind === 'merchant' ? 'bg-amber-700/85' : 'bg-slate-600/90';
+  const mutedBg = kind === 'merchant' ? 'bg-orange-500/95' : 'bg-slate-700/95';
   return L.divIcon({
     className: 'ws-delivery-target-pin',
-    html: `<div class="flex items-center justify-center w-[34px] h-[34px] rounded-full border-2 border-white/90 shadow-md font-bold text-xs text-white/95 opacity-92 hover:opacity-100 transition-all ${mutedBg}">${labelText}</div>`,
+    html: `<div class="flex items-center justify-center w-[34px] h-[34px] rounded-full border-2 border-white shadow-md font-extrabold text-xs text-white ${mutedBg}">${innerHtml}</div>`,
     iconSize: [34, 34],
     iconAnchor: [17, 17],
   });
@@ -113,10 +132,12 @@ interface DeliveryMapScreenProps {
   courierLocation: GeoPoint;
   currencySymbol: string;
   lang: Language;
+  soundEnabled?: boolean;
   focusedStopId?: string | null;
   pickedUpStopIds?: Set<string>;
   confirmingPickupStopId?: string | null;
   deliveringStopId?: string | null;
+  onToggleSound?: () => void;
   onClearFocusedStop?: () => void;
   onRefresh?: () => void;
   onConfirmMerchantPickup?: (stop: ActiveRouteStop, paidOutOfPocketAmount?: number) => void;
@@ -142,10 +163,12 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
   courierLocation,
   currencySymbol,
   lang,
+  soundEnabled = true,
   focusedStopId = null,
   pickedUpStopIds,
   confirmingPickupStopId = null,
   deliveringStopId = null,
+  onToggleSound,
   onClearFocusedStop,
   onRefresh,
   onConfirmMerchantPickup,
@@ -161,8 +184,12 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
   const routeLineRef = useRef<L.Polyline | null>(null);
   const sequenceLineRef = useRef<L.Polyline | null>(null);
   const routeAbortRef = useRef<AbortController | null>(null);
+  const announcedStepIdsRef = useRef<Set<string>>(new Set());
+  const initialCenterRef = useRef<GeoPoint>(getCachedLastGps() || courierLocation);
   const courierLocRef = useRef<GeoPoint>(courierLocation);
   courierLocRef.current = courierLocation;
+  const soundEnabledRef = useRef<boolean>(soundEnabled);
+  soundEnabledRef.current = soundEnabled;
 
   const [mapReady, setMapReady] = useState(false);
   const [satelliteMode, setSatelliteMode] = useState(false);
@@ -173,6 +200,9 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
   const [routeLoading, setRouteLoading] = useState(false);
   const [isSheetExpanded, setIsSheetExpanded] = useState(false);
   const [routeTrigger, setRouteTrigger] = useState(0);
+  const [inAppRoutingActive, setInAppRoutingActive] = useState(false);
+  const [routeSteps, setRouteSteps] = useState<OsrmVoiceStep[]>([]);
+  const [nextVoiceHint, setNextVoiceHint] = useState<string>('');
   const [outOfPocketChecked, setOutOfPocketChecked] = useState<Record<string, boolean>>({});
   const [outOfPocketAmount, setOutOfPocketAmount] = useState<Record<string, string>>({});
   const [activeRouteInfo, setActiveRouteInfo] = useState<{
@@ -197,60 +227,65 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
     [pickedUpStopIds]
   );
 
-  // Strict Two-Stage State Machine:
-  // Stage 1: Before merchant pickup => target ONLY the merchant pickup point; HIDE all customer pins.
-  // Stage 2: After pickup => remove merchant pin & route; target ONLY customer delivery stop(s).
-  const { stage, stageTargets } = useMemo<{
+  // Show ALL active orders as numbered customer pins (1, 2, 3...) AND show distinct orange merchant pins
+  // for every store that still needs pickup along the route. Auto-selection preserves Stage 1 -> Stage 2 flow.
+  const { stage, stageTargets, merchantTargets, customerTargets } = useMemo<{
     stage: 'pickup' | 'delivery' | 'idle';
     stageTargets: MapPinTarget[];
+    merchantTargets: MapPinTarget[];
+    customerTargets: MapPinTarget[];
   }>(() => {
+    if (activeStops.length === 0) {
+      return { stage: 'idle', stageTargets: [], merchantTargets: [], customerTargets: [] };
+    }
+
     const pendingPickups = activeStops.filter((s) => !isStopPickedUp(s));
-    if (pendingPickups.length > 0) {
-      const stop = pendingPickups[0];
+    const seenMerchantKeys = new Set<string>();
+    const merchants: MapPinTarget[] = [];
+    pendingPickups.forEach((stop) => {
       const hasCoords = isValidCoordPair(stop.merchantLat, stop.merchantLng);
-      return {
-        stage: 'pickup',
-        stageTargets: [
-          {
-            key: `route-merchant-${stop.id}`,
-            stop,
-            kind: 'merchant',
-            lat: hasCoords ? stop.merchantLat! : null,
-            lng: hasCoords ? stop.merchantLng! : null,
-            hasCoords,
-            label: stop.merchantName || (lang === 'ar' ? 'التاجر' : 'Merchant'),
-            address: stop.merchantAddress || stop.district || '',
-            phone: stop.merchantPhone || '',
-          },
-        ],
-      };
-    }
+      const dedupeKey = `${(stop.merchantName || '').trim().toLowerCase()}|${
+        hasCoords ? `${stop.merchantLat!.toFixed(4)},${stop.merchantLng!.toFixed(4)}` : stop.id
+      }`;
+      if (seenMerchantKeys.has(dedupeKey)) return;
+      seenMerchantKeys.add(dedupeKey);
+      merchants.push({
+        key: `route-merchant-${stop.id}`,
+        stop,
+        kind: 'merchant',
+        lat: hasCoords ? stop.merchantLat! : null,
+        lng: hasCoords ? stop.merchantLng! : null,
+        hasCoords,
+        label: stop.merchantName || (lang === 'ar' ? 'التاجر' : 'Merchant'),
+        address: stop.merchantAddress || stop.district || '',
+        phone: stop.merchantPhone || '',
+      });
+    });
 
-    const pendingDeliveries = activeStops.filter((s) => isStopPickedUp(s));
-    if (pendingDeliveries.length > 0) {
+    const customers: MapPinTarget[] = activeStops.map((stop) => {
+      const hasCoords = isValidCoordPair(stop.lat, stop.lng);
       return {
-        stage: 'delivery',
-        stageTargets: pendingDeliveries.map((stop) => {
-          const hasCoords = isValidCoordPair(stop.lat, stop.lng);
-          return {
-            key: stop.shipmentTask.id,
-            stop,
-            kind: 'customer',
-            lat: hasCoords ? stop.lat! : null,
-            lng: hasCoords ? stop.lng! : null,
-            hasCoords,
-            label: stop.customerName,
-            address: stop.address || stop.district || '',
-            phone: stop.customerPhone || '',
-          };
-        }),
+        key: stop.shipmentTask.id,
+        stop,
+        kind: 'customer',
+        lat: hasCoords ? stop.lat! : null,
+        lng: hasCoords ? stop.lng! : null,
+        hasCoords,
+        label: stop.customerName,
+        address: stop.address || stop.district || '',
+        phone: stop.customerPhone || '',
       };
-    }
+    });
 
-    return { stage: 'idle', stageTargets: [] };
+    return {
+      stage: merchants.length > 0 ? 'pickup' : 'delivery',
+      stageTargets: [...merchants, ...customers],
+      merchantTargets: merchants,
+      customerTargets: customers,
+    };
   }, [activeStops, isStopPickedUp, lang]);
 
-  // Apply optional local "sort by nearest" order without mutating server data
+  // Apply optional local "sort by nearest" order to customer pins while preserving merchant pins up front
   const orderedStageTargets = useMemo(() => {
     if (!sortedOrderKeys || sortedOrderKeys.length === 0) return stageTargets;
     const rank = new Map<string, number>();
@@ -313,10 +348,16 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
     return orderedStageTargets[0] || null;
   }, [orderedStageTargets, manualSelectedKey]);
 
+  const orderedCustomerTargets = useMemo(
+    () => orderedStageTargets.filter((item) => item.kind === 'customer'),
+    [orderedStageTargets]
+  );
+
   const selectedIndex = useMemo(() => {
     if (!selectedTarget) return -1;
-    return orderedStageTargets.findIndex((p) => p.key === selectedTarget.key);
-  }, [orderedStageTargets, selectedTarget]);
+    if (selectedTarget.kind === 'merchant') return -1;
+    return orderedCustomerTargets.findIndex((p) => p.key === selectedTarget.key);
+  }, [orderedCustomerTargets, selectedTarget]);
 
   const handleSelectStop = useCallback(
     (key: string) => {
@@ -336,18 +377,17 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
 
   const handleSortByNearest = useCallback(() => {
     const loc = courierLocRef.current;
-    const sorted = [...stageTargets].sort((a, b) => {
-      const distA =
-        a.hasCoords && a.lat !== null && a.lng !== null
-          ? calculateHaversineKm(loc.lat, loc.lng, a.lat, a.lng)
-          : Number.POSITIVE_INFINITY;
-      const distB =
-        b.hasCoords && b.lat !== null && b.lng !== null
-          ? calculateHaversineKm(loc.lat, loc.lng, b.lat, b.lng)
-          : Number.POSITIVE_INFINITY;
-      return distA - distB;
-    });
-    setSortedOrderKeys(sorted.map((item) => item.key));
+    const distanceOf = (item: (typeof stageTargets)[number]) =>
+      item.hasCoords && item.lat !== null && item.lng !== null
+        ? calculateHaversineKm(loc.lat, loc.lng, item.lat, item.lng)
+        : Number.POSITIVE_INFINITY;
+    const merchants = stageTargets
+      .filter((item) => item.kind === 'merchant')
+      .sort((a, b) => distanceOf(a) - distanceOf(b));
+    const customers = stageTargets
+      .filter((item) => item.kind === 'customer')
+      .sort((a, b) => distanceOf(a) - distanceOf(b));
+    setSortedOrderKeys([...merchants, ...customers].map((item) => item.key));
     setIsSortedByNearest(true);
     setManualSelectedKey(null); // Auto-focus the newly nearest #1 stop
   }, [stageTargets]);
@@ -358,9 +398,11 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
     setManualSelectedKey(null);
   }, []);
 
-  // Reset sheet back to compact mode when switching stages or selecting a different stop
+  // Reset sheet & voice step progress when switching targets
   useEffect(() => {
     setIsSheetExpanded(false);
+    announcedStepIdsRef.current.clear();
+    setNextVoiceHint('');
   }, [stage, selectedTarget?.key]);
 
   const drawRoutePolyline = useCallback(
@@ -394,13 +436,14 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
     []
   );
 
-  // Initialize lightweight Leaflet map ONCE (< 1s startup)
+  // Initialize lightweight Leaflet map ONCE (< 1s startup) using cached last GPS or default center
   useEffect(() => {
     const el = containerRef.current;
     if (!el || mapRef.current) return;
 
+    const startPt = initialCenterRef.current;
     const map = L.map(el, {
-      center: [courierLocRef.current.lat, courierLocRef.current.lng],
+      center: [startPt.lat, startPt.lng],
       zoom: 14,
       maxZoom: 19,
       zoomControl: false,
@@ -412,11 +455,17 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
     const streetLayer = L.tileLayer(OSM_TILE_URL, {
       maxZoom: 19,
       subdomains: ['a', 'b', 'c'],
+      updateWhenIdle: true,
+      updateWhenZooming: false,
+      keepBuffer: 2,
       crossOrigin: true,
     });
     const satelliteLayer = L.tileLayer(ESRI_SATELLITE_URL, {
       maxNativeZoom: 17,
       maxZoom: 19,
+      updateWhenIdle: true,
+      updateWhenZooming: false,
+      keepBuffer: 2,
       crossOrigin: true,
     });
 
@@ -424,16 +473,20 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
     satelliteLayerRef.current = satelliteLayer;
     streetLayer.addTo(map);
 
-    courierMarkerRef.current = L.marker(
-      [courierLocRef.current.lat, courierLocRef.current.lng],
-      { icon: createCourierIcon(), zIndexOffset: 500 }
-    ).addTo(map);
+    courierMarkerRef.current = L.marker([startPt.lat, startPt.lng], {
+      icon: createCourierIcon(),
+      zIndexOffset: 500,
+    }).addTo(map);
 
     setMapReady(true);
 
     const resizeTimer = window.setTimeout(() => {
-      map.invalidateSize();
-    }, 120);
+      try {
+        map.invalidateSize();
+      } catch {
+        // Ignore if unmounted
+      }
+    }, 100);
 
     return () => {
       window.clearTimeout(resizeTimer);
@@ -496,23 +549,24 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
       }
     });
 
-    orderedStageTargets.forEach((pin, idx) => {
+    let customerNumber = 0;
+    orderedStageTargets.forEach((pin) => {
+      const labelText = pin.kind === 'merchant' ? '' : String(++customerNumber);
       if (!pin.hasCoords || pin.lat === null || pin.lng === null) return;
       const isSelected = pin.key === selectedTarget?.key;
-      const labelText = pin.kind === 'merchant' ? 'م' : String(idx + 1);
       const icon = createTargetIcon(pin.kind, labelText, isSelected);
       const existing = stopMarkersRef.current.get(pin.key);
 
       if (existing) {
         existing.setLatLng([pin.lat, pin.lng]);
         existing.setIcon(icon);
-        existing.setZIndexOffset(isSelected ? 450 : 250);
+        existing.setZIndexOffset(isSelected ? 450 : pin.kind === 'merchant' ? 320 : 250);
         return;
       }
 
       const marker = L.marker([pin.lat, pin.lng], {
         icon,
-        zIndexOffset: isSelected ? 450 : 250,
+        zIndexOffset: isSelected ? 450 : pin.kind === 'merchant' ? 320 : 250,
       }).addTo(map);
       marker.on('click', () => {
         handleSelectStopRef.current(pin.key);
@@ -520,18 +574,14 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
       stopMarkersRef.current.set(pin.key, marker);
     });
 
-    // Subtle dashed preview line showing the rest of the route order without clutter
+    // Subtle dashed preview line showing the customer route sequence order without clutter
     const seqPoints: Array<[number, number]> = [];
-    if (selectedTarget?.hasCoords && selectedTarget.lat !== null && selectedTarget.lng !== null) {
-      seqPoints.push([selectedTarget.lat, selectedTarget.lng]);
-    }
-    orderedStageTargets.forEach((pin) => {
+    orderedCustomerTargets.forEach((pin) => {
       if (!pin.hasCoords || pin.lat === null || pin.lng === null) return;
-      if (pin.key === selectedTarget?.key) return;
       seqPoints.push([pin.lat, pin.lng]);
     });
 
-    if (seqPoints.length >= 2 && stage === 'delivery') {
+    if (seqPoints.length >= 2) {
       if (sequenceLineRef.current) {
         sequenceLineRef.current.setLatLngs(seqPoints);
       } else {
@@ -550,7 +600,14 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
       sequenceLineRef.current.remove();
       sequenceLineRef.current = null;
     }
-  }, [mapPins, orderedStageTargets, mapReady, selectedTarget?.key, selectedTarget?.hasCoords, selectedTarget?.lat, selectedTarget?.lng, stage, handleSelectStop]);
+  }, [
+    mapPins,
+    orderedStageTargets,
+    orderedCustomerTargets,
+    mapReady,
+    selectedTarget?.key,
+    stage,
+  ]);
 
   // Fetch & draw cached OSRM route line strictly for the active stage target
   useEffect(() => {
@@ -600,17 +657,19 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
         distanceKm: cached.distanceKm,
         durationMin: cached.durationMin,
       });
+      setRouteSteps(cached.steps);
       fitToTarget();
       return;
     }
 
     drawRoutePolyline(null, targetKind);
+    setRouteSteps([]);
     routeAbortRef.current?.abort();
     const controller = new AbortController();
     routeAbortRef.current = controller;
     setRouteLoading(true);
 
-    const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${from.lng},${from.lat};${toLng},${toLat}?overview=full&geometries=geojson`;
+    const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${from.lng},${from.lat};${toLng},${toLat}?overview=full&geometries=geojson&steps=true`;
 
     fetch(osrmUrl, { signal: controller.signal })
       .then((res) => (res.ok ? res.json() : null))
@@ -619,13 +678,36 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
         const rawCoords = first?.geometry?.coordinates as Array<[number, number]> | undefined;
         if (!rawCoords || rawCoords.length < 2) throw new Error('no route');
         const leafletCoords: Array<[number, number]> = rawCoords.map(([lng, lat]) => [lat, lng]);
+        const rawSteps = (first?.legs?.[0]?.steps || []) as Array<{
+          name?: string;
+          distance?: number;
+          maneuver?: { type?: string; modifier?: string; location?: [number, number] };
+        }>;
+        const parsedSteps: OsrmVoiceStep[] = rawSteps
+          .map((st, idx) => {
+            const loc = st.maneuver?.location;
+            if (!Array.isArray(loc) || loc.length < 2) return null;
+            return {
+              id: `${cacheKey}-${idx}-${st.maneuver?.type || 'step'}`,
+              type: String(st.maneuver?.type || ''),
+              modifier: String(st.maneuver?.modifier || ''),
+              name: String(st.name || ''),
+              distanceMeters: Number(st.distance) || 0,
+              lng: Number(loc[0]),
+              lat: Number(loc[1]),
+            };
+          })
+          .filter((item): item is OsrmVoiceStep => Boolean(item && Number.isFinite(item.lat) && Number.isFinite(item.lng)));
+
         const result: OsrmRouteResult = {
           coords: leafletCoords,
           distanceKm: (Number(first.distance) || 0) / 1000,
           durationMin: Math.max(1, Math.round((Number(first.duration) || 0) / 60)),
+          steps: parsedSteps,
         };
         osrmRouteCache.set(cacheKey, result);
         drawRoutePolyline(result.coords, targetKind);
+        setRouteSteps(parsedSteps);
         setActiveRouteInfo({
           distanceKm: result.distanceKm,
           durationMin: result.durationMin,
@@ -641,6 +723,7 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
           ],
           targetKind
         );
+        setRouteSteps([]);
         setActiveRouteInfo({
           distanceKm: straightKm,
           durationMin: estimateMinutes(straightKm),
@@ -662,6 +745,37 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
     drawRoutePolyline,
   ]);
 
+  // Arabic turn-by-turn voice prompts as the courier approaches each OSRM maneuver while in-app routing is active
+  useEffect(() => {
+    if (!inAppRoutingActive || !selectedTarget || routeSteps.length === 0) return;
+
+    const nextStep = routeSteps.find((step) => !announcedStepIdsRef.current.has(step.id));
+    if (!nextStep) return;
+
+    const distMeters =
+      calculateHaversineKm(courierLocation.lat, courierLocation.lng, nextStep.lat, nextStep.lng) *
+      1000;
+    const isArrive = nextStep.type.toLowerCase() === 'arrive';
+    const triggerMeters = isArrive ? 50 : 220;
+
+    const hint = formatOsrmStepPrompt(nextStep, distMeters, lang, selectedTarget.kind);
+    setNextVoiceHint(hint);
+
+    if (distMeters <= triggerMeters) {
+      announcedStepIdsRef.current.add(nextStep.id);
+      if (soundEnabledRef.current) {
+        void speakVoicePrompt(hint, lang, { dedupeMs: 4000 });
+      }
+    }
+  }, [
+    inAppRoutingActive,
+    selectedTarget,
+    routeSteps,
+    courierLocation.lat,
+    courierLocation.lng,
+    lang,
+  ]);
+
   const handleRecenter = () => {
     const map = mapRef.current;
     if (!map) return;
@@ -675,6 +789,8 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
     // Collapse the sheet so ~70%+ of the map & full route polyline are visible immediately
     setIsSheetExpanded(false);
     isSheetExpandedRef.current = false;
+    setInAppRoutingActive(true);
+    announcedStepIdsRef.current.clear();
     setRouteTrigger((n) => n + 1);
   };
 
@@ -760,8 +876,8 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
       {/* Lightweight Leaflet Canvas */}
       <div ref={containerRef} className="w-full h-full z-0" />
 
-      {/* Top Floating Controls + Clickable Stage Status Pill (opens Route Stops Drawer) */}
-      <div className="absolute top-3 inset-x-3 z-[400] flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+      {/* Minimal Floating Top Controls (uncluttered so Pin #1 stays clearly visible) */}
+      <div className="absolute top-2 inset-x-2 z-[400] flex items-center justify-between gap-1.5 pointer-events-none">
         <button
           type="button"
           onClick={() => {
@@ -769,71 +885,94 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
           }}
           disabled={orderedStageTargets.length === 0}
           aria-expanded={drawerOpen}
-          className={`pointer-events-auto inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-2xl backdrop-blur-md border shadow-lg text-[11px] sm:text-xs font-extrabold leading-tight transition active:scale-[0.98] ${
+          className={`pointer-events-auto inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border shadow-md text-[11px] font-extrabold leading-none transition active:scale-[0.98] shrink-0 ${
             orderedStageTargets.length > 0 ? 'cursor-pointer' : 'cursor-default'
           } ${
             stage === 'pickup'
-              ? 'bg-amber-500/95 text-white border-amber-300/60'
+              ? 'bg-orange-500 text-white border-orange-300/70'
               : stage === 'delivery'
-                ? 'bg-emerald-600/95 text-white border-emerald-300/60'
-                : 'bg-surface-container-low/95 text-on-surface border-outline-variant/40'
+                ? 'bg-emerald-600 text-white border-emerald-300/70'
+                : 'bg-surface-container-low text-on-surface border-outline-variant/50'
           }`}
         >
           {stage === 'pickup' ? (
-            <Store className="w-4 h-4 shrink-0" />
+            <Store className="w-3.5 h-3.5 shrink-0" />
           ) : (
-            <Navigation className="w-4 h-4 shrink-0" />
+            <Navigation className="w-3.5 h-3.5 shrink-0" />
           )}
           <span className="whitespace-nowrap">
-            {stage === 'pickup'
+            {merchantTargets.length > 0 && customerTargets.length > 0
               ? lang === 'ar'
-                ? 'المرحلة 1: التوجه للتاجر'
-                : 'Stage 1: To Merchant'
-              : stage === 'delivery'
+                ? `${merchantTargets.length} متجر · ${customerTargets.length} طلب`
+                : `${merchantTargets.length} Store · ${customerTargets.length}`
+              : stage === 'pickup'
                 ? lang === 'ar'
-                  ? `المرحلة 2: التوجه للعميل (${orderedStageTargets.length})`
-                  : `Stage 2: To Customer (${orderedStageTargets.length})`
-                : lang === 'ar'
-                  ? 'لا توجد رحلات نشطة'
-                  : 'No active trips'}
+                  ? `استلام (${merchantTargets.length})`
+                  : `Pickup (${merchantTargets.length})`
+                : stage === 'delivery'
+                  ? lang === 'ar'
+                    ? `توصيل (${customerTargets.length})`
+                    : `Orders (${customerTargets.length})`
+                  : lang === 'ar'
+                    ? 'لا طلبات'
+                    : 'Idle'}
           </span>
-          {orderedStageTargets.length > 0 && (
-            <span className="ms-0.5 inline-flex items-center justify-center w-5 h-5 rounded-lg bg-white/20">
-              <List className="w-3.5 h-3.5 shrink-0" />
-            </span>
-          )}
-          {routeLoading && <Loader2 className="w-3.5 h-3.5 animate-spin ms-0.5" />}
+          {orderedStageTargets.length > 0 && <List className="w-3.5 h-3.5 shrink-0 opacity-90" />}
+          {routeLoading && <Loader2 className="w-3 h-3 animate-spin" />}
         </button>
 
-        <div className="pointer-events-auto flex items-center gap-2">
+        <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={handleToggleSatellite}
-            className={`min-h-[40px] px-3 rounded-2xl backdrop-blur-md border shadow-lg text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition ${
+            className={`h-9 px-2.5 rounded-xl border shadow-md text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
               satelliteMode
                 ? 'bg-primary text-on-primary border-primary'
-                : 'bg-surface-container-low/95 text-on-surface border-outline-variant/40'
+                : 'bg-surface-container-low text-on-surface border-outline-variant/50'
             }`}
           >
-            <Layers className="w-4 h-4 shrink-0" />
+            <Layers className="w-3.5 h-3.5 shrink-0" />
             <span>
               {satelliteMode
                 ? lang === 'ar'
                   ? 'خريطة'
-                  : 'Street'
+                  : 'Map'
                 : lang === 'ar'
-                  ? 'قمر صناعي'
-                  : 'Satellite'}
+                  ? 'قمر'
+                  : 'Sat'}
             </span>
           </button>
+
+          {onToggleSound && (
+            <button
+              type="button"
+              onClick={onToggleSound}
+              aria-label={
+                soundEnabled
+                  ? lang === 'ar'
+                    ? 'كتم الصوت'
+                    : 'Mute Audio'
+                  : lang === 'ar'
+                    ? 'تفعيل الصوت'
+                    : 'Enable Audio'
+              }
+              className={`w-9 h-9 rounded-xl border shadow-md flex items-center justify-center cursor-pointer ${
+                soundEnabled
+                  ? 'bg-surface-container-low text-primary border-outline-variant/50'
+                  : 'bg-surface-container-low text-on-surface-variant border-outline-variant/50'
+              }`}
+            >
+              {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+            </button>
+          )}
 
           <button
             type="button"
             onClick={handleRecenter}
             aria-label={lang === 'ar' ? 'موقعي' : 'My Location'}
-            className="w-10 h-10 rounded-2xl bg-surface-container-low/95 backdrop-blur-md border border-outline-variant/40 shadow-lg flex items-center justify-center text-primary cursor-pointer"
+            className="w-9 h-9 rounded-xl bg-surface-container-low border border-outline-variant/50 shadow-md flex items-center justify-center text-primary cursor-pointer"
           >
-            <Crosshair className="w-4.5 h-4.5" />
+            <Crosshair className="w-4 h-4" />
           </button>
 
           {onRefresh && (
@@ -841,9 +980,9 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
               type="button"
               onClick={onRefresh}
               aria-label={lang === 'ar' ? 'تحديث' : 'Refresh'}
-              className="w-10 h-10 rounded-2xl bg-surface-container-low/95 backdrop-blur-md border border-outline-variant/40 shadow-lg flex items-center justify-center text-on-surface cursor-pointer"
+              className="w-9 h-9 rounded-xl bg-surface-container-low border border-outline-variant/50 shadow-md flex items-center justify-center text-on-surface cursor-pointer"
             >
-              <RefreshCw className="w-4 h-4" />
+              <RefreshCw className="w-3.5 h-3.5" />
             </button>
           )}
         </div>
@@ -852,11 +991,11 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
       {/* Interactive Route Stops Drawer (opened from top stage badge) */}
       {drawerOpen && orderedStageTargets.length > 0 && (
         <div
-          className="absolute inset-0 z-[450] bg-black/45 backdrop-blur-[2px] flex items-start justify-center pt-16 px-2.5 pb-4"
+          className="absolute inset-0 z-[450] bg-black/50 flex items-start justify-center pt-14 px-2.5 pb-4"
           onClick={() => setDrawerOpen(false)}
         >
           <div
-            className="w-full max-w-md max-h-[calc(100%-16px)] flex flex-col rounded-3xl bg-surface-container-low/98 border border-outline-variant/45 shadow-2xl overflow-hidden"
+            className="w-full max-w-md max-h-[calc(100%-16px)] flex flex-col rounded-3xl bg-surface-container-low border border-outline-variant/45 shadow-2xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Drawer Header */}
@@ -1074,10 +1213,10 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
         </div>
       )}
 
-      {/* Collapsible Uber/Talabat-style Bottom Sheet (default compact so ~70%+ of map stays visible) */}
+      {/* Collapsible Uber/Talabat-style Bottom Sheet (no heavy blur for smooth FPS on low-end devices) */}
       {selectedTarget && (
         <div className="absolute bottom-2 inset-x-2.5 sm:inset-x-3 z-[400] max-w-xl mx-auto">
-          <div className="rounded-3xl bg-surface-container-low/96 backdrop-blur-xl border border-outline-variant/45 shadow-2xl overflow-hidden transition-all">
+          <div className="rounded-3xl bg-surface-container-low border border-outline-variant/50 shadow-xl overflow-hidden">
             {/* Grab Handle & Compact Header (one-tap toggle) */}
             <div className="px-3 pt-2 pb-2">
               <button
@@ -1158,6 +1297,16 @@ export const DeliveryMapScreen: React.FC<DeliveryMapScreenProps> = ({
                   </span>
                 </div>
               </button>
+
+              {/* Live turn-by-turn hint when in-app routing is active */}
+              {inAppRoutingActive && nextVoiceHint && (
+                <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl bg-emerald-500/12 border border-emerald-500/35 px-2.5 py-1">
+                  <span className="text-[10.5px] font-extrabold text-emerald-500 inline-flex items-center gap-1 min-w-0">
+                    <Navigation className="w-3 h-3 shrink-0" />
+                    <span className="truncate">{nextVoiceHint}</span>
+                  </span>
+                </div>
+              )}
 
               {/* Compact Manual Mode badge + Return to auto route button */}
               {isManualMode && (

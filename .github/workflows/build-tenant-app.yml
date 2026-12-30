@@ -147,6 +147,10 @@ jobs:
           };
           fs.writeFileSync(configPath, JSON.stringify(capConfig, null, 2) + '\n', 'utf8');
 
+          const runNum = Math.max(1, Number.parseInt(process.env.GITHUB_RUN_NUMBER || '1', 10) || 1);
+          const versionCode = String(runNum);
+          const versionName = `1.0.${runNum}`;
+
           const outFile = process.env.GITHUB_OUTPUT;
           fs.appendFileSync(outFile, `tenant_slug=${rawSlug}\n`);
           fs.appendFileSync(outFile, `company_name=${companyName}\n`);
@@ -156,8 +160,10 @@ jobs:
           fs.appendFileSync(outFile, `logo_url=${logoUrl}\n`);
           fs.appendFileSync(outFile, `branch_mode=${branchMode}\n`);
           fs.appendFileSync(outFile, `api_base_url=${apiBaseUrl}\n`);
+          fs.appendFileSync(outFile, `version_code=${versionCode}\n`);
+          fs.appendFileSync(outFile, `version_name=${versionName}\n`);
 
-          console.log(`Configured tenant=${rawSlug}, appId=${appId}, appName=${appName}, apiBaseUrl=${apiBaseUrl}`);
+          console.log(`Configured tenant=${rawSlug}, appId=${appId}, appName=${appName}, version=${versionName} (${versionCode}), apiBaseUrl=${apiBaseUrl}`);
           EOF
 
       - name: Prepare White-Label Icon & Splash Source Assets
@@ -255,6 +261,8 @@ jobs:
           VITE_TENANT_SLUG: ${{ steps.config.outputs.tenant_slug }}
           VITE_COMPANY_NAME: ${{ steps.config.outputs.company_name }}
           VITE_APP_NAME: ${{ steps.config.outputs.app_name }}
+          VITE_APP_VERSION_CODE: ${{ steps.config.outputs.version_code }}
+          VITE_APP_VERSION_NAME: ${{ steps.config.outputs.version_name }}
           VITE_BRANCH_MODE: ${{ steps.config.outputs.branch_mode }}
         run: npm run build
 
@@ -599,20 +607,26 @@ jobs:
           TENANT_SLUG: ${{ steps.config.outputs.tenant_slug }}
           APP_NAME: ${{ steps.config.outputs.app_name }}
           APP_ID: ${{ steps.config.outputs.app_id }}
+          APP_VERSION_CODE: ${{ steps.config.outputs.version_code }}
+          APP_VERSION_NAME: ${{ steps.config.outputs.version_name }}
           ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: node scripts/ensure-android-permissions.mjs
 
-      - name: Verify strings.xml & applicationId Match Tenant
+      - name: Verify strings.xml, applicationId & Version Match Tenant
         env:
           EXPECTED_APP_ID: ${{ steps.config.outputs.app_id }}
           EXPECTED_APP_NAME: ${{ steps.config.outputs.app_name }}
+          EXPECTED_VERSION_CODE: ${{ steps.config.outputs.version_code }}
+          EXPECTED_VERSION_NAME: ${{ steps.config.outputs.version_name }}
         run: |
-          echo "Checking applicationId in android/app/build.gradle:"
-          grep -E 'applicationId\s+"' android/app/build.gradle
+          echo "Checking applicationId & version in android/app/build.gradle:"
+          grep -E '(applicationId|versionCode|versionName)\s+' android/app/build.gradle
           grep -q "applicationId \"${EXPECTED_APP_ID}\"" android/app/build.gradle
+          grep -q "versionCode ${EXPECTED_VERSION_CODE}" android/app/build.gradle
+          grep -q "versionName \"${EXPECTED_VERSION_NAME}\"" android/app/build.gradle
           echo "Checking app_name in android/app/src/main/res/values/strings.xml:"
           cat android/app/src/main/res/values/strings.xml
 

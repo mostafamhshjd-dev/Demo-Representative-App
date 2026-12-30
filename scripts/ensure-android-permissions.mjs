@@ -387,6 +387,28 @@ if (fs.existsSync(appBuildGradlePath)) {
     }
   }
 
+  const rawVersionCode = (process.env.APP_VERSION_CODE || '').trim();
+  const parsedVersionCode = Number.parseInt(rawVersionCode, 10);
+  if (Number.isFinite(parsedVersionCode) && parsedVersionCode > 0 && /versionCode\s+\d+/.test(gradle)) {
+    const nextGradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${parsedVersionCode}`);
+    if (nextGradle !== gradle) {
+      gradle = nextGradle;
+      gradleChanged = true;
+      console.log(`[ensure-android-permissions] Updated versionCode -> ${parsedVersionCode}`);
+    }
+  }
+
+  const rawVersionName = (process.env.APP_VERSION_NAME || '').trim();
+  if (rawVersionName && /versionName\s+"[^"]+"/.test(gradle)) {
+    const safeVersionName = rawVersionName.replace(/"/g, '');
+    const nextGradle = gradle.replace(/versionName\s+"[^"]+"/, `versionName "${safeVersionName}"`);
+    if (nextGradle !== gradle) {
+      gradle = nextGradle;
+      gradleChanged = true;
+      console.log(`[ensure-android-permissions] Updated versionName -> ${safeVersionName}`);
+    }
+  }
+
   const keystorePath = (process.env.ANDROID_KEYSTORE_PATH || '').trim();
   const keystorePass = (process.env.ANDROID_KEYSTORE_PASSWORD || '').trim();
   const keyAlias = (process.env.ANDROID_KEY_ALIAS || '').trim();
@@ -452,7 +474,12 @@ if (mainActivityPath) {
   const patchedJava = `package ${packageName};
 
 import android.Manifest;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.content.pm.PackageManager;
+import android.media.AudioAttributes;
+import android.media.RingtoneManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.webkit.PermissionRequest;
@@ -464,11 +491,37 @@ import java.util.Arrays;
 
 public class MainActivity extends BridgeActivity {
     private static final int CAMERA_PERMISSION_REQUEST_CODE = 9001;
+    private static final String HIGH_PRIORITY_CHANNEL_ID = "courier_orders_high";
     private PermissionRequest pendingCameraPermissionRequest = null;
+
+    private void ensureHighPriorityOrderChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager == null) return;
+            NotificationChannel existing = manager.getNotificationChannel(HIGH_PRIORITY_CHANNEL_ID);
+            if (existing != null) return;
+            NotificationChannel channel = new NotificationChannel(
+                HIGH_PRIORITY_CHANNEL_ID,
+                "طلبات التوصيل الجديدة",
+                NotificationManager.IMPORTANCE_HIGH
+            );
+            channel.setDescription("تنبيهات فورية عالية الصوت للطلبات الجديدة");
+            channel.enableVibration(true);
+            channel.setVibrationPattern(new long[] { 0, 320, 110, 320, 110, 420 });
+            channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+            AudioAttributes audioAttrs = new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build();
+            channel.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION), audioAttrs);
+            manager.createNotificationChannel(channel);
+        }
+    }
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        ensureHighPriorityOrderChannel();
 
         if (this.bridge != null && this.bridge.getWebView() != null) {
             this.bridge.getWebView().setWebChromeClient(new BridgeWebChromeClient(this.bridge) {

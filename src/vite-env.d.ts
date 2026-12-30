@@ -7,6 +7,8 @@ declare module '../config/api.js' {
   export const API_BASE_URL: string;
   export const DEFAULT_TENANT_SLUG: string;
   export const DEFAULT_COMPANY_NAME: string;
+  export const APP_VERSION_CODE: number;
+  export const APP_VERSION_NAME: string;
   export function getBakedTenantLogoUrl(): string;
   export function isNativeOrStandalone(): boolean;
   export const BOOT_TENANT_STATE: {

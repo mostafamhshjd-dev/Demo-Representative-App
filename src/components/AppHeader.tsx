@@ -74,15 +74,15 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
     .join('');
 
   return (
-    <header className="fixed top-0 inset-x-0 z-40 bg-surface-container-low/90 backdrop-blur-xl border-b border-outline-variant/25 pt-safe shadow-sm">
-      <div className="max-w-2xl mx-auto h-15 px-3 sm:px-4 flex items-center justify-between gap-2 sm:gap-3">
-        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
+    <header className="fixed top-0 inset-x-0 z-40 bg-surface-container-low/95 border-b border-outline-variant/25 pt-safe shadow-sm">
+      <div className="max-w-2xl mx-auto h-15 px-2.5 sm:px-4 flex items-center justify-between gap-1.5 sm:gap-3">
+        <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
           {showBack ? (
             <button
               type="button"
               onClick={onBack}
               aria-label="Back"
-              className="w-10 h-10 rounded-full bg-surface-container hover:bg-surface-container-high flex items-center justify-center text-on-surface active:scale-95 transition cursor-pointer shrink-0"
+              className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-surface-container hover:bg-surface-container-high flex items-center justify-center text-on-surface active:scale-95 transition cursor-pointer shrink-0 flex-none"
             >
               {lang === 'ar' ? (
                 <ChevronRight className="w-5 h-5" />
@@ -91,9 +91,9 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
               )}
             </button>
           ) : isBrandingPending ? (
-            <div className="w-9 h-9 rounded-xl bg-surface-container-high animate-pulse shrink-0" />
+            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-surface-container-high animate-pulse shrink-0 flex-none" />
           ) : activeLogoSrc ? (
-            <div className="w-9 h-9 rounded-xl bg-white p-1 flex items-center justify-center shadow-sm shrink-0 overflow-hidden">
+            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-white p-1 flex items-center justify-center shadow-sm shrink-0 flex-none overflow-hidden">
               <img
                 src={activeLogoSrc}
                 alt={brandShortName || 'Company Logo'}
@@ -102,46 +102,46 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
               />
             </div>
           ) : (
-            <div className="w-9 h-9 rounded-xl bg-surface-container-high border border-outline-variant/30 flex items-center justify-center text-on-surface-variant shrink-0">
+            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-surface-container-high border border-outline-variant/30 flex items-center justify-center text-on-surface-variant shrink-0 flex-none">
               <Building2 className="w-4 h-4" />
             </div>
           )}
 
-          <div className="flex flex-col min-w-0 flex-1">
+          <div className="flex flex-col min-w-0 flex-1 overflow-hidden">
             {isBrandingPending ? (
-              <span className="h-2.5 w-20 rounded-full bg-surface-container-high animate-pulse" />
+              <span className="h-2.5 w-16 sm:w-20 rounded-full bg-surface-container-high animate-pulse" />
             ) : brandShortName ? (
-              <span className="text-[11px] text-on-surface-variant font-medium leading-none truncate">
+              <span className="text-[10.5px] sm:text-[11px] text-on-surface-variant font-medium leading-none truncate">
                 {brandShortName}
               </span>
             ) : null}
-            <h1 className="font-display text-sm sm:text-base font-bold text-on-surface truncate leading-tight mt-0.5">
+            <h1 className="font-display text-[13px] sm:text-base font-bold text-on-surface truncate leading-tight mt-0.5">
               {title}
             </h1>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-none">
           {showEmergencyBtn && onEmergencyClick ? (
             <button
               type="button"
               onClick={onEmergencyClick}
               aria-label={lang === 'ar' ? 'طوارئ / نقل' : 'SOS / Transfer'}
-              className="min-h-[34px] px-2.5 rounded-full bg-tertiary/15 hover:bg-tertiary/25 border border-tertiary/40 text-tertiary text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer active:scale-95 transition whitespace-nowrap shrink-0"
+              className="min-h-[34px] px-2 sm:px-2.5 rounded-full bg-tertiary/15 hover:bg-tertiary/25 border border-tertiary/40 text-tertiary text-[10.5px] sm:text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer active:scale-95 transition whitespace-nowrap shrink-0 flex-none"
             >
               <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
               <span className="whitespace-nowrap">{lang === 'ar' ? 'طوارئ / نقل' : 'SOS'}</span>
             </button>
           ) : (
             <span
-              className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 min-w-fit rounded-full text-[11px] leading-none font-bold border whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-full text-[11px] leading-none font-bold border whitespace-nowrap shrink-0 flex-none ${
                 isOnline
                   ? 'bg-primary/15 border-primary/30 text-primary'
                   : 'bg-surface-container-high border-outline-variant/40 text-on-surface-variant'
               }`}
             >
               <span
-                className={`w-2 h-2 rounded-full shrink-0 ${
+                className={`w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full shrink-0 flex-none ${
                   isOnline ? 'bg-primary' : 'bg-outline'
                 }`}
               />
@@ -155,7 +155,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
             type="button"
             onClick={onAvatarClick}
             aria-label={t(lang, 'navProfile')}
-            className="w-10 h-10 rounded-full bg-surface-container-high ring-2 ring-primary/40 flex items-center justify-center overflow-hidden text-xs font-bold text-primary cursor-pointer shrink-0"
+            className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-surface-container-high ring-2 ring-primary/40 flex items-center justify-center overflow-hidden text-xs font-bold text-primary cursor-pointer shrink-0 flex-none"
           >
             {courier.avatarUrl ? (
               <img
