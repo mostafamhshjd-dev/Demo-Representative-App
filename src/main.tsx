@@ -63,7 +63,7 @@ class AppErrorBoundary extends React.Component<
             <p className="text-xs text-on-surface-variant leading-relaxed">
               حدث خطأ غير متوقع أثناء تشغيل التطبيق. اضغط على زر إعادة التحميل بالأسفل للمتابعة.
             </p>
-            {this.state.message && (
+            {!import.meta.env.PROD && this.state.message && (
               <pre
                 dir="ltr"
                 className="text-left text-[11px] bg-surface-container-lowest border border-outline-variant/30 rounded-xl p-3 text-error overflow-x-auto max-h-36 whitespace-pre-wrap break-words"

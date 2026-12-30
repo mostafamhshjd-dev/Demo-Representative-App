@@ -3037,41 +3037,6 @@ export default function App() {
     };
   }, [custody, tasks, receivedTransfersCustody]);
 
-  if (!isAuthenticated) {
-    return (
-      <>
-        <ToastBanner toast={toast} />
-        <LoginScreen
-          lang={lang}
-          tenantSlug={tenantSlug}
-          branding={tenantBranding}
-          brandingLoading={brandingLoading}
-          onToggleLanguage={setLang}
-          onLoginSubmit={handleLoginSubmit}
-        />
-      </>
-    );
-  }
-
-  const activeCurrencySymbol =
-    apiCurrencySymbol ||
-    custody.currencySymbol ||
-    courier.currencySymbol ||
-    tenantBranding?.currencySymbol ||
-    t(lang, 'currency');
-
-  const visibleTransferHandoffs = tenantCaps.branchTransferEnabled ? transferHandoffs : [];
-
-  const pendingTaskCount =
-    tasks.filter((item) => {
-      if (item.category === 'returns') return false;
-      if (isSingleMapDelivery) {
-        return item.category === 'delivery' && item.status !== 'delivered' && item.statusId !== 8;
-      }
-      return item.category === 'pickup' || (item.status !== 'delivered' && item.statusId !== 8);
-    }).length +
-    (isSingleMapDelivery ? 0 : merchantReturnBatches.length + visibleTransferHandoffs.length);
-
   const mapTasks = useMemo(() => {
     if (!tenantCaps.instantDispatchActive || activeRoute.stops.length === 0) {
       return tasks;
@@ -3109,6 +3074,41 @@ export default function App() {
     });
     return extras.length > 0 ? [...tasks, ...extras] : tasks;
   }, [tenantCaps.instantDispatchActive, activeRoute.stops, tasks, pickedUpStopIds]);
+
+  if (!isAuthenticated) {
+    return (
+      <>
+        <ToastBanner toast={toast} />
+        <LoginScreen
+          lang={lang}
+          tenantSlug={tenantSlug}
+          branding={tenantBranding}
+          brandingLoading={brandingLoading}
+          onToggleLanguage={setLang}
+          onLoginSubmit={handleLoginSubmit}
+        />
+      </>
+    );
+  }
+
+  const activeCurrencySymbol =
+    apiCurrencySymbol ||
+    custody.currencySymbol ||
+    courier.currencySymbol ||
+    tenantBranding?.currencySymbol ||
+    t(lang, 'currency');
+
+  const visibleTransferHandoffs = tenantCaps.branchTransferEnabled ? transferHandoffs : [];
+
+  const pendingTaskCount =
+    tasks.filter((item) => {
+      if (item.category === 'returns') return false;
+      if (isSingleMapDelivery) {
+        return item.category === 'delivery' && item.status !== 'delivered' && item.statusId !== 8;
+      }
+      return item.category === 'pickup' || (item.status !== 'delivered' && item.statusId !== 8);
+    }).length +
+    (isSingleMapDelivery ? 0 : merchantReturnBatches.length + visibleTransferHandoffs.length);
 
   const activeOffer =
     isSingleMapDelivery || tenantCaps.instantDispatchActive ? dispatchOffers[0] || null : null;
