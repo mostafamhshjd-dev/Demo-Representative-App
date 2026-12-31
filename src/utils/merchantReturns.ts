@@ -97,23 +97,42 @@ export function isItemKeyInPendingSet(
   return candidates.some((c) => pendingKeys.has(c));
 }
 
+export function resolvePositiveShipmentId(
+  item: { shipmentId?: string | number | null; id?: string | number | null } | null | undefined
+): number | null {
+  if (!item) return null;
+  const candidates = [item.shipmentId, item.id];
+  for (const raw of candidates) {
+    if (raw === undefined || raw === null) continue;
+    const str = String(raw).trim();
+    if (!str || /^(ret|stop|order|batch)-/i.test(str)) continue;
+    if (!/^\d+$/.test(str)) continue;
+    const num = Number(str);
+    if (Number.isInteger(num) && num > 0) return num;
+  }
+  return null;
+}
+
+export function getMerchantReturnItemPendingKeys(item: MerchantReturnGroupItem): string[] {
+  const keys = new Set<string>();
+  const normalizedItemKey = normalizeKey(item.key);
+  if (normalizedItemKey) keys.add(normalizedItemKey);
+  const tr = normalizeKey(item.trackingNumber);
+  if (tr) keys.add(tr);
+  const validId = resolvePositiveShipmentId(item);
+  if (validId !== null) {
+    keys.add(`ID:${validId}`);
+  } else if (item.shipmentId) {
+    const sid = String(item.shipmentId).trim();
+    if (sid && !/^(ret|stop|order)-/i.test(sid)) keys.add(`ID:${sid}`);
+  }
+  return Array.from(keys);
+}
+
 export function getMerchantReturnGroupPendingKeys(group: MerchantReturnGroup): string[] {
   const keys = new Set<string>();
-  group.batchIds.forEach((id) => {
-    const clean = String(id).trim();
-    if (clean) keys.add(`BATCH:${clean}`);
-  });
   group.items.forEach((item) => {
-    const tr = normalizeKey(item.trackingNumber);
-    if (tr) keys.add(tr);
-    if (item.shipmentId) {
-      const sid = String(item.shipmentId).trim();
-      if (sid && !/^(ret|stop|order)-/i.test(sid)) keys.add(`ID:${sid}`);
-    }
-    if (item.batchId) {
-      const bid = String(item.batchId).trim();
-      if (bid) keys.add(`BATCH:${bid}`);
-    }
+    getMerchantReturnItemPendingKeys(item).forEach((k) => keys.add(k));
   });
   return Array.from(keys);
 }
@@ -786,7 +805,12 @@ export function normalizePendingReturnsResponse(raw: unknown): MerchantReturnGro
                   item.returnHandoffStatus === 'pending_merchant_confirm'
                     ? 'pending_merchant_confirm'
                     : 'in_custody',
-                shipmentId: i.shipmentId || item.shipmentId,
+                shipmentId:
+                  resolvePositiveShipmentId(i) !== null
+                    ? String(resolvePositiveShipmentId(i))
+                    : resolvePositiveShipmentId(item) !== null
+                      ? String(resolvePositiveShipmentId(item))
+                      : i.shipmentId || item.shipmentId,
                 batchId: i.batchId || item.batchId,
                 pieces: Math.max(i.pieces, item.pieces),
               }
@@ -844,8 +868,33 @@ export function normalizePendingReturnsResponse(raw: unknown): MerchantReturnGro
 
     if (handoffStatus === 'confirmed') return null;
 
-    const shipmentId =
-      pickStr(entry.shipment_id, entry.order_id, entry.id) || undefined;
+    const nestedShipment =
+      entry.shipment && typeof entry.shipment === 'object' ? (entry.shipment as AnyRecord) : null;
+    const nestedOrder =
+      entry.order && typeof entry.order === 'object' ? (entry.order as AnyRecord) : null;
+    const rawShipmentIdCandidates = [
+      entry.shipment_id,
+      entry.shipmentId,
+      nestedShipment?.shipment_id,
+      nestedShipment?.id,
+      entry.order_id,
+      entry.orderId,
+      nestedOrder?.id,
+      entry.id,
+    ];
+    let shipmentId: string | undefined;
+    for (const candidate of rawShipmentIdCandidates) {
+      const parsed = resolvePositiveShipmentId({ shipmentId: candidate as string | number });
+      if (parsed !== null) {
+        shipmentId = String(parsed);
+        break;
+      }
+    }
+    if (!shipmentId) {
+      shipmentId =
+        pickStr(entry.shipment_id, entry.shipmentId, nestedShipment?.id, entry.order_id, entry.id) ||
+        undefined;
+    }
     const batchId =
       pickStr(entry.batch_id, entry.return_batch_id, parentBatchId) || undefined;
     const trackingNumber = pickStr(

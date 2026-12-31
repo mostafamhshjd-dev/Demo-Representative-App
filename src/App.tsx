@@ -35,6 +35,7 @@ import {
   Language,
   MerchantReturnBatch,
   MerchantReturnGroup,
+  MerchantReturnGroupItem,
   RescueTransferLogItem,
   ShipmentTask,
   ShiftsStateSummary,
@@ -69,7 +70,9 @@ import {
   applyPendingKeysToGroups,
   buildMerchantReturnGroups,
   getMerchantReturnGroupPendingKeys,
+  getMerchantReturnItemPendingKeys,
   normalizePendingReturnsResponse,
+  resolvePositiveShipmentId,
 } from './utils/merchantReturns';
 import { t } from './i18n/translations';
 import { AppHeader } from './components/AppHeader';
@@ -1957,69 +1960,133 @@ export default function App() {
   ]);
 
   const handleRequestMerchantReturn = useCallback(
-    async (group: MerchantReturnGroup) => {
+    async (group: MerchantReturnGroup, selectedItems?: MerchantReturnGroupItem[]) => {
       if (!isSingleMapDelivery || requestingMerchantReturnKey) return;
-      const itemsToRequest = group.items.filter(
-        (item) => item.returnHandoffStatus !== 'pending_merchant_confirm'
-      );
-      if (itemsToRequest.length === 0) return;
 
-      setRequestingMerchantReturnKey(group.groupKey);
-      try {
-        const shipmentIds = itemsToRequest
-          .map((item) => item.shipmentId)
-          .filter((id): id is string => Boolean(id && !/^(ret|stop|order)-/i.test(id)));
-        const trackingNumbers = itemsToRequest.map((item) => item.trackingNumber).filter(Boolean);
-        const batchIds = Array.from(
-          new Set(itemsToRequest.map((item) => item.batchId).filter((id): id is string => Boolean(id)))
+      const candidateItems = (selectedItems && selectedItems.length > 0
+        ? selectedItems
+        : group.items
+      ).filter((item) => item.returnHandoffStatus !== 'pending_merchant_confirm');
+
+      if (candidateItems.length === 0) {
+        notify(
+          lang === 'ar' ? 'اختر أوردر واحد على الأقل' : 'Select at least one order',
+          'error'
         );
+        return;
+      }
 
-        await webstackApi.requestMerchantReturnDelivery({
-          courier_user_id: courier.id,
-          merchant_id: group.merchantId,
-          merchant_name: group.merchantName,
-          batch_id: batchIds[0],
-          return_batch_id: batchIds[0],
-          batch_ids: batchIds.length > 0 ? batchIds : undefined,
-          shipment_ids: shipmentIds.map((id) => (/^\d+$/.test(id) ? Number(id) : id)),
-          tracking_numbers: trackingNumbers,
-          lat: courierLocation.lat,
-          lng: courierLocation.lng,
-        });
+      const validPairs: Array<{ item: MerchantReturnGroupItem; shipmentId: number }> = [];
+      const invalidTracking: string[] = [];
 
-        // NEVER hide/remove returned shipments until the merchant confirms receipt on the server.
-        // Only switch their badge to «بانتظار تأكيد التاجر» and persist locally across refreshes.
-        const newKeys = getMerchantReturnGroupPendingKeys(group);
-        setPendingMerchantReturnKeys((prev) => {
-          const next = new Set(prev);
-          newKeys.forEach((k) => next.add(k));
-          try {
-            localStorage.setItem(pendingMerchantReturnStorageKey, JSON.stringify(Array.from(next)));
-          } catch {
-            // Ignore storage quota errors
-          }
-          return next;
-        });
+      candidateItems.forEach((item) => {
+        const parsedId = resolvePositiveShipmentId(item);
+        if (parsedId !== null && parsedId > 0) {
+          validPairs.push({ item, shipmentId: parsedId });
+        } else {
+          invalidTracking.push(`#${item.trackingNumber}`);
+        }
+      });
 
-        if (soundEnabledRef.current) playFeedbackChime();
+      if (validPairs.length === 0) {
         notify(
           lang === 'ar'
-            ? 'تم إرسال طلب تسليم المرتجع للتاجر — بانتظار تأكيد التاجر'
-            : 'Return handover request sent — awaiting merchant confirmation',
-          'success'
+            ? `تعذر تحديد رقم الشحنة الصحيح (${invalidTracking.join('، ')})`
+            : `Could not resolve a valid shipment ID (${invalidTracking.join(', ')})`,
+          'error'
         );
-        void loadPendingReturns({ silent: true });
-        void loadCustody({ silent: true, queueIfBusy: true });
-        void loadTasks({ silent: true, queueIfBusy: true });
-        void loadActiveRoute({ silent: true });
-      } catch (err) {
-        const msg =
-          err instanceof Error && err.message
-            ? err.message
-            : lang === 'ar'
-              ? 'تعذر إرسال طلب تسليم المرتجع للتاجر، حاول مرة أخرى'
-              : 'Could not send return handover request, please retry';
-        notify(msg, 'error');
+        return;
+      }
+
+      const isSingleAction =
+        Boolean(selectedItems && selectedItems.length === 1) && validPairs.length === 1;
+      setRequestingMerchantReturnKey(
+        isSingleAction ? `${group.groupKey}::${validPairs[0].item.key}` : group.groupKey
+      );
+
+      const succeededItems: MerchantReturnGroupItem[] = [];
+      const failedMessages: string[] = [];
+
+      if (invalidTracking.length > 0) {
+        failedMessages.push(
+          lang === 'ar'
+            ? `رقم شحنة غير صالح: ${invalidTracking.join('، ')}`
+            : `Invalid shipment ID: ${invalidTracking.join(', ')}`
+        );
+      }
+
+      try {
+        // Server reads ONLY { "shipment_id": <int> } per request with Content-Type: application/json
+        for (const { item, shipmentId } of validPairs) {
+          try {
+            await webstackApi.requestMerchantReturnDelivery(shipmentId);
+            succeededItems.push(item);
+          } catch (err) {
+            const detail =
+              err instanceof Error && err.message
+                ? err.message
+                : lang === 'ar'
+                  ? 'فشل الإرسال'
+                  : 'Request failed';
+            failedMessages.push(`#${item.trackingNumber}: ${detail}`);
+          }
+        }
+
+        if (succeededItems.length > 0) {
+          // NEVER hide/remove returned shipments until the merchant confirms receipt on the server.
+          // Only switch the succeeded items' status to «في انتظار تأكيد الاستلام من التاجر».
+          const newKeys: string[] = [];
+          succeededItems.forEach((item) => {
+            getMerchantReturnItemPendingKeys(item).forEach((k) => newKeys.push(k));
+          });
+
+          setPendingMerchantReturnKeys((prev) => {
+            const next = new Set(prev);
+            newKeys.forEach((k) => next.add(k));
+            try {
+              localStorage.setItem(
+                pendingMerchantReturnStorageKey,
+                JSON.stringify(Array.from(next))
+              );
+            } catch {
+              // Ignore storage quota errors
+            }
+            return next;
+          });
+
+          const newKeySet = new Set(newKeys);
+          setServerPendingReturnGroups((prevGroups) =>
+            applyPendingKeysToGroups(prevGroups, newKeySet)
+          );
+
+          if (soundEnabledRef.current) playFeedbackChime();
+          if (failedMessages.length === 0) {
+            notify(
+              lang === 'ar'
+                ? succeededItems.length === 1
+                  ? `تم إرسال طلب تسليم #${succeededItems[0].trackingNumber} — في انتظار تأكيد الاستلام من التاجر`
+                  : `تم إرسال طلب تسليم ${succeededItems.length} شحنات — في انتظار تأكيد الاستلام من التاجر`
+                : succeededItems.length === 1
+                  ? `Return handoff sent for #${succeededItems[0].trackingNumber} — awaiting merchant confirmation`
+                  : `Return handoff sent for ${succeededItems.length} shipments — awaiting merchant confirmation`,
+              'success'
+            );
+          } else {
+            notify(
+              lang === 'ar'
+                ? `تم إرسال ${succeededItems.length} طلب بنجاح، وتعذر إرسال: ${failedMessages.join(' | ')}`
+                : `Sent ${succeededItems.length} request(s), failed: ${failedMessages.join(' | ')}`,
+              'error'
+            );
+          }
+
+          void loadPendingReturns({ silent: true });
+          void loadCustody({ silent: true, queueIfBusy: true });
+          void loadTasks({ silent: true, queueIfBusy: true });
+          void loadActiveRoute({ silent: true });
+        } else if (failedMessages.length > 0) {
+          notify(failedMessages[0], 'error');
+        }
       } finally {
         setRequestingMerchantReturnKey(null);
       }
@@ -2027,9 +2094,6 @@ export default function App() {
     [
       isSingleMapDelivery,
       requestingMerchantReturnKey,
-      courier.id,
-      courierLocation.lat,
-      courierLocation.lng,
       pendingMerchantReturnStorageKey,
       lang,
       notify,
@@ -3285,6 +3349,7 @@ export default function App() {
             merchantReturnGroups={singleMapMerchantReturnGroups}
             requestingMerchantReturnKey={requestingMerchantReturnKey}
             onRequestMerchantReturn={handleRequestMerchantReturn}
+            onNotify={notify}
             onRefresh={handleRefreshActiveRoute}
             onOpenOnMap={handleOpenRouteStopOnMap}
             onOpenMerchantOnMap={handleOpenMerchantOnMap}
@@ -3402,6 +3467,7 @@ export default function App() {
             merchantReturnGroups={isSingleMapDelivery ? singleMapMerchantReturnGroups : undefined}
             requestingMerchantReturnKey={isSingleMapDelivery ? requestingMerchantReturnKey : null}
             onRequestMerchantReturn={isSingleMapDelivery ? handleRequestMerchantReturn : undefined}
+            onNotify={notify}
             onRefresh={() => handleManualRefresh('custody')}
           />
         ) : (

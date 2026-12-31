@@ -979,9 +979,21 @@ export const webstackApi = {
       method: 'GET',
     }),
 
-  requestMerchantReturnDelivery: (payload) =>
-    apiRequest('/courier/request_return_handoff.php', {
+  requestMerchantReturnDelivery: (shipmentId) => {
+    const rawId =
+      typeof shipmentId === 'object' && shipmentId !== null
+        ? shipmentId.shipment_id ?? shipmentId.shipmentId ?? shipmentId.id
+        : shipmentId;
+    const id = Number(rawId);
+    if (!Number.isInteger(id) || id <= 0) {
+      const err = new Error('تعذر تحديد رقم الشحنة الصحيح.');
+      err.status = 400;
+      return Promise.reject(err);
+    }
+    return apiRequest('/courier/request_return_handoff.php', {
       method: 'POST',
-      body: payload,
-    }),
+      headers: { 'Content-Type': 'application/json' },
+      body: { shipment_id: id },
+    });
+  },
 };

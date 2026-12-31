@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import {
   AlertCircle,
+  Check,
   Clock,
   ExternalLink,
   Loader2,
@@ -13,7 +14,12 @@ import {
   Store,
   X,
 } from 'lucide-react';
-import { GeoPoint, Language, MerchantReturnGroup } from '../types/courier';
+import {
+  GeoPoint,
+  Language,
+  MerchantReturnGroup,
+  MerchantReturnGroupItem,
+} from '../types/courier';
 import { buildGoogleMapsUrl } from '../utils/geo';
 import { isValidCoordPair } from '../utils/dispatchAdapters';
 
@@ -22,7 +28,11 @@ interface MerchantReturnsSectionProps {
   courierLocation?: GeoPoint;
   lang: Language;
   requestingGroupKey?: string | null;
-  onRequestMerchantReturn: (group: MerchantReturnGroup) => void;
+  onRequestMerchantReturn: (
+    group: MerchantReturnGroup,
+    selectedItems?: MerchantReturnGroupItem[]
+  ) => void;
+  onNotify?: (text: string, variant?: 'success' | 'info' | 'error') => void;
 }
 
 const MerchantMapPreviewModal: React.FC<{
@@ -151,9 +161,67 @@ export const MerchantReturnsSection: React.FC<MerchantReturnsSectionProps> = ({
   lang,
   requestingGroupKey = null,
   onRequestMerchantReturn,
+  onNotify,
 }) => {
   const [mapPreviewGroup, setMapPreviewGroup] = useState<MerchantReturnGroup | null>(null);
+  const [selectedByGroup, setSelectedByGroup] = useState<Record<string, string[]>>({});
+  const [selectionWarningGroup, setSelectionWarningGroup] = useState<string | null>(null);
   const totalShipments = groups.reduce((sum, g) => sum + g.items.length, 0);
+
+  // Keep selections valid whenever items move to pending_merchant_confirm or leave the list
+  useEffect(() => {
+    setSelectedByGroup((prev) => {
+      let changed = false;
+      const next: Record<string, string[]> = {};
+      groups.forEach((group) => {
+        const eligibleSet = new Set(
+          group.items
+            .filter((i) => i.returnHandoffStatus !== 'pending_merchant_confirm')
+            .map((i) => i.key)
+        );
+        const existing = prev[group.groupKey] || [];
+        const filtered = existing.filter((k) => eligibleSet.has(k));
+        if (filtered.length !== existing.length) changed = true;
+        if (filtered.length > 0) next[group.groupKey] = filtered;
+      });
+      if (Object.keys(prev).some((gk) => !groups.some((g) => g.groupKey === gk))) {
+        changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [groups]);
+
+  const toggleItemSelection = (groupKey: string, itemKey: string) => {
+    setSelectionWarningGroup((prev) => (prev === groupKey ? null : prev));
+    setSelectedByGroup((prev) => {
+      const current = new Set(prev[groupKey] || []);
+      if (current.has(itemKey)) {
+        current.delete(itemKey);
+      } else {
+        current.add(itemKey);
+      }
+      return {
+        ...prev,
+        [groupKey]: Array.from(current),
+      };
+    });
+  };
+
+  const toggleSelectAllForGroup = (group: MerchantReturnGroup) => {
+    const eligibleKeys = group.items
+      .filter((i) => i.returnHandoffStatus !== 'pending_merchant_confirm')
+      .map((i) => i.key);
+    setSelectionWarningGroup((prev) => (prev === group.groupKey ? null : prev));
+    setSelectedByGroup((prev) => {
+      const current = prev[group.groupKey] || [];
+      const allSelected =
+        eligibleKeys.length > 0 && eligibleKeys.every((k) => current.includes(k));
+      return {
+        ...prev,
+        [group.groupKey]: allSelected ? [] : eligibleKeys,
+      };
+    });
+  };
 
   return (
     <div className="space-y-3.5">
@@ -192,8 +260,20 @@ export const MerchantReturnsSection: React.FC<MerchantReturnsSectionProps> = ({
         <div className="space-y-3">
           {groups.map((group) => {
             const hasCoords = isValidCoordPair(group.lat, group.lng);
-            const isSubmitting = requestingGroupKey === group.groupKey;
-            const disableOther = Boolean(requestingGroupKey && !isSubmitting);
+            const isGroupSubmitting = requestingGroupKey === group.groupKey;
+            const isAnyItemInGroupSubmitting = Boolean(
+              requestingGroupKey && requestingGroupKey.startsWith(`${group.groupKey}::`)
+            );
+            const isBusy = isGroupSubmitting || isAnyItemInGroupSubmitting;
+            const disableOther = Boolean(requestingGroupKey && !isBusy);
+            const eligibleItems = group.items.filter(
+              (item) => item.returnHandoffStatus !== 'pending_merchant_confirm'
+            );
+            const selectedKeySet = new Set(selectedByGroup[group.groupKey] || []);
+            const selectedItems = eligibleItems.filter((item) => selectedKeySet.has(item.key));
+            const allEligibleSelected =
+              eligibleItems.length > 0 && selectedItems.length === eligibleItems.length;
+            const showWarning = selectionWarningGroup === group.groupKey && selectedItems.length === 0;
 
             return (
               <article
@@ -353,87 +433,249 @@ export const MerchantReturnsSection: React.FC<MerchantReturnsSectionProps> = ({
 
                 {/* Return Shipments List */}
                 <div className="space-y-2">
+                  {eligibleItems.length > 1 && (
+                    <div className="flex items-center justify-between gap-2 px-1">
+                      <button
+                        type="button"
+                        disabled={isBusy || disableOther}
+                        onClick={() => toggleSelectAllForGroup(group)}
+                        role="checkbox"
+                        aria-checked={allEligibleSelected}
+                        className="inline-flex items-center gap-2 py-1 text-xs font-extrabold text-on-surface cursor-pointer disabled:opacity-60"
+                      >
+                        <span
+                          className={`w-5 h-5 rounded-md border-2 inline-flex items-center justify-center shrink-0 transition-colors ${
+                            allEligibleSelected
+                              ? 'bg-secondary border-secondary text-white'
+                              : 'bg-surface-container-low border-outline-variant/80 text-transparent'
+                          }`}
+                        >
+                          <Check className="w-3.5 h-3.5 stroke-[3]" />
+                        </span>
+                        <span>
+                          {allEligibleSelected
+                            ? lang === 'ar'
+                              ? 'إلغاء تحديد الكل'
+                              : 'Deselect All'
+                            : lang === 'ar'
+                              ? 'تحديد الكل'
+                              : 'Select All'}
+                        </span>
+                      </button>
+                      <span className="text-[11px] font-bold text-on-surface-variant tabular-nums">
+                        {lang === 'ar'
+                          ? `محدد ${selectedItems.length} من ${eligibleItems.length}`
+                          : `${selectedItems.length} / ${eligibleItems.length} selected`}
+                      </span>
+                    </div>
+                  )}
+
                   {group.items.map((item) => {
                     const isPending = item.returnHandoffStatus === 'pending_merchant_confirm';
+                    const isSelected = !isPending && selectedKeySet.has(item.key);
+                    const isItemSubmitting = requestingGroupKey === `${group.groupKey}::${item.key}`;
+
                     return (
                       <div
                         key={item.key}
-                        className="rounded-xl bg-surface-container-lowest/80 border border-outline-variant/25 p-2.5 sm:p-3 space-y-1.5"
+                        className={`rounded-xl border p-2.5 sm:p-3 space-y-2 transition-colors ${
+                          isPending
+                            ? 'bg-amber-500/5 border-amber-500/45'
+                            : isSelected
+                              ? 'bg-secondary/8 border-secondary/55'
+                              : 'bg-surface-container-lowest/80 border-outline-variant/30'
+                        }`}
                       >
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <span
-                            className="font-telemetry text-xs sm:text-sm font-extrabold text-primary tabular-nums"
-                            dir="ltr"
-                          >
-                            #{item.trackingNumber}
-                          </span>
-
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span
-                              className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold border ${
-                                item.returnType === 'partial_return'
-                                  ? 'bg-secondary/15 text-secondary border-secondary/35'
-                                  : 'bg-tertiary/15 text-tertiary border-tertiary/35'
-                              }`}
+                        <div className="flex items-start gap-2.5">
+                          {/* Clear Checkbox for eligible orders */}
+                          {isPending ? (
+                            <div
+                              aria-hidden="true"
+                              className="w-6 h-6 mt-0.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-500 inline-flex items-center justify-center shrink-0"
                             >
-                              {item.returnType === 'partial_return'
-                                ? lang === 'ar'
-                                  ? 'مرتجع جزئي'
-                                  : 'Partial Return'
-                                : lang === 'ar'
-                                  ? 'مرتجع كلي'
-                                  : 'Full Return'}
-                            </span>
-
-                            {isPending && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-500 border border-amber-500/40 text-[10px] font-extrabold">
-                                <Clock className="w-3 h-3 shrink-0" />
-                                <span>
-                                  {lang === 'ar'
-                                    ? 'بانتظار تأكيد التاجر'
-                                    : 'Pending Merchant Confirm'}
-                                </span>
+                              <Clock className="w-3.5 h-3.5" />
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              role="checkbox"
+                              aria-checked={isSelected}
+                              aria-label={
+                                lang === 'ar'
+                                  ? `تحديد الشحنة ${item.trackingNumber}`
+                                  : `Select shipment ${item.trackingNumber}`
+                              }
+                              disabled={isBusy || disableOther}
+                              onClick={() => toggleItemSelection(group.groupKey, item.key)}
+                              className="min-w-[32px] min-h-[32px] -m-1 p-1 inline-flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-60"
+                            >
+                              <span
+                                className={`w-6 h-6 rounded-lg border-2 inline-flex items-center justify-center transition-colors ${
+                                  isSelected
+                                    ? 'bg-secondary border-secondary text-white shadow-sm'
+                                    : 'bg-surface-container-low border-outline-variant/90 text-transparent'
+                                }`}
+                              >
+                                <Check className="w-4 h-4 stroke-[3]" />
                               </span>
-                            )}
+                            </button>
+                          )}
+
+                          <div
+                            className="min-w-0 flex-1 space-y-1.5"
+                            onClick={() => {
+                              if (!isPending && !isBusy && !disableOther) {
+                                toggleItemSelection(group.groupKey, item.key);
+                              }
+                            }}
+                          >
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <span
+                                className="font-telemetry text-xs sm:text-sm font-extrabold text-primary tabular-nums"
+                                dir="ltr"
+                              >
+                                #{item.trackingNumber}
+                              </span>
+
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span
+                                  className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold border ${
+                                    item.returnType === 'partial_return'
+                                      ? 'bg-secondary/15 text-secondary border-secondary/35'
+                                      : 'bg-tertiary/15 text-tertiary border-tertiary/35'
+                                  }`}
+                                >
+                                  {item.returnType === 'partial_return'
+                                    ? lang === 'ar'
+                                      ? 'مرتجع جزئي'
+                                      : 'Partial Return'
+                                    : lang === 'ar'
+                                      ? 'مرتجع كلي'
+                                      : 'Full Return'}
+                                </span>
+
+                                {isPending && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-500 border border-amber-500/40 text-[10px] font-extrabold">
+                                    <Clock className="w-3 h-3 shrink-0" />
+                                    <span>
+                                      {lang === 'ar'
+                                        ? 'في انتظار تأكيد الاستلام من التاجر'
+                                        : 'Awaiting Merchant Receipt Confirmation'}
+                                    </span>
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2 text-[11px] text-on-surface-variant">
+                              <span className="truncate">
+                                {item.customerName
+                                  ? lang === 'ar'
+                                    ? `العميل: ${item.customerName}`
+                                    : `Customer: ${item.customerName}`
+                                  : item.summary ||
+                                    (lang === 'ar'
+                                      ? 'شحنة مرتجعة في عهدتك'
+                                      : 'Returned shipment')}
+                              </span>
+                              <span className="shrink-0 font-bold tabular-nums">
+                                {lang === 'ar' ? `${item.pieces} قطعة` : `${item.pieces} pc`}
+                              </span>
+                            </div>
                           </div>
                         </div>
 
-                        <div className="flex items-center justify-between gap-2 text-[11px] text-on-surface-variant">
-                          <span className="truncate">
-                            {item.customerName
-                              ? lang === 'ar'
-                                ? `العميل: ${item.customerName}`
-                                : `Customer: ${item.customerName}`
-                              : item.summary ||
-                                (lang === 'ar' ? 'شحنة مرتجعة في عهدتك' : 'Returned shipment')}
-                          </span>
-                          <span className="shrink-0 font-bold tabular-nums">
-                            {lang === 'ar' ? `${item.pieces} قطعة` : `${item.pieces} pc`}
-                          </span>
-                        </div>
+                        {/* Single-order handoff action or waiting label */}
+                        {isPending ? (
+                          <div className="w-full min-h-[36px] px-2.5 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-500 text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5 text-center">
+                            <Clock className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              {lang === 'ar'
+                                ? 'تم الإرسال — بانتظار التاجر'
+                                : 'Sent — Awaiting Merchant'}
+                            </span>
+                          </div>
+                        ) : (
+                          eligibleItems.length > 1 && (
+                            <button
+                              type="button"
+                              disabled={isBusy || disableOther}
+                              onClick={() => onRequestMerchantReturn(group, [item])}
+                              className="w-full min-h-[38px] px-3 rounded-lg bg-secondary/12 hover:bg-secondary/20 text-secondary border border-secondary/35 text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60 cursor-pointer"
+                            >
+                              {isItemSubmitting ? (
+                                <>
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                  <span>
+                                    {lang === 'ar' ? 'جاري الإرسال...' : 'Sending...'}
+                                  </span>
+                                </>
+                              ) : (
+                                <>
+                                  <Send className="w-3.5 h-3.5 shrink-0" />
+                                  <span>
+                                    {lang === 'ar'
+                                      ? 'إرسال هذا الأوردر للتاجر'
+                                      : 'Send This Order to Merchant'}
+                                  </span>
+                                </>
+                              )}
+                            </button>
+                          )
+                        )}
                       </div>
                     );
                   })}
                 </div>
 
-                {/* Action Button */}
+                {/* Inline selection warning */}
+                {showWarning && (
+                  <div className="rounded-xl bg-tertiary/12 border border-tertiary/40 px-3 py-2 text-xs font-extrabold text-tertiary flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>
+                      {lang === 'ar'
+                        ? 'اختر أوردر واحد على الأقل'
+                        : 'Select at least one order'}
+                    </span>
+                  </div>
+                )}
+
+                {/* Bulk / Single Action Button */}
                 {group.allPendingConfirm ? (
                   <div className="w-full min-h-[48px] px-3.5 py-2.5 rounded-2xl bg-amber-500/12 border border-amber-500/35 text-amber-500 text-xs font-extrabold flex items-center justify-center gap-2 text-center leading-snug">
                     <Clock className="w-4 h-4 shrink-0" />
                     <span>
                       {lang === 'ar'
-                        ? 'بانتظار تأكيد التاجر لاستلام المرتجع'
-                        : 'Waiting for merchant to confirm return receipt'}
+                        ? 'تم الإرسال — في انتظار تأكيد الاستلام من التاجر'
+                        : 'Sent — Waiting for merchant to confirm receipt'}
                     </span>
                   </div>
                 ) : (
                   <button
                     type="button"
-                    disabled={isSubmitting || disableOther}
-                    onClick={() => onRequestMerchantReturn(group)}
+                    disabled={isBusy || disableOther}
+                    onClick={() => {
+                      if (eligibleItems.length === 1) {
+                        setSelectionWarningGroup(null);
+                        onRequestMerchantReturn(group, [eligibleItems[0]]);
+                        return;
+                      }
+                      if (selectedItems.length === 0) {
+                        setSelectionWarningGroup(group.groupKey);
+                        onNotify?.(
+                          lang === 'ar'
+                            ? 'اختر أوردر واحد على الأقل'
+                            : 'Select at least one order',
+                          'error'
+                        );
+                        return;
+                      }
+                      setSelectionWarningGroup(null);
+                      onRequestMerchantReturn(group, selectedItems);
+                    }}
                     className="w-full min-h-[50px] px-4 rounded-2xl bg-secondary hover:bg-secondary/90 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-md shadow-secondary/20 transition-all active:scale-[0.98] disabled:opacity-60 cursor-pointer"
                   >
-                    {isSubmitting ? (
+                    {isGroupSubmitting ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                         <span>
@@ -444,9 +686,17 @@ export const MerchantReturnsSection: React.FC<MerchantReturnsSectionProps> = ({
                       <>
                         <Send className="w-4 h-4 shrink-0" />
                         <span>
-                          {lang === 'ar'
-                            ? 'إرسال طلب تسليم المرتجع للتاجر'
-                            : 'Request Return Handover to Merchant'}
+                          {eligibleItems.length === 1
+                            ? lang === 'ar'
+                              ? 'إرسال طلب تسليم المرتجع للتاجر'
+                              : 'Request Return Handover to Merchant'
+                            : selectedItems.length > 0
+                              ? lang === 'ar'
+                                ? `إرسال طلب تسليم المحدد للتاجر (${selectedItems.length})`
+                                : `Send Selected Returns (${selectedItems.length})`
+                              : lang === 'ar'
+                                ? 'إرسال طلب تسليم المحدد للتاجر'
+                                : 'Send Selected Returns to Merchant'}
                         </span>
                       </>
                     )}

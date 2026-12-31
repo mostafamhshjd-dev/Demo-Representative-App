@@ -33,6 +33,7 @@ import {
   GeoPoint,
   Language,
   MerchantReturnGroup,
+  MerchantReturnGroupItem,
   ShipmentTask,
 } from '../types/courier';
 import { MerchantReturnsSection } from '../components/MerchantReturnsSection';
@@ -60,7 +61,11 @@ interface DeliveryOrdersScreenProps {
   pickedUpStopIds?: Set<string>;
   merchantReturnGroups?: MerchantReturnGroup[];
   requestingMerchantReturnKey?: string | null;
-  onRequestMerchantReturn?: (group: MerchantReturnGroup) => void;
+  onRequestMerchantReturn?: (
+    group: MerchantReturnGroup,
+    selectedItems?: MerchantReturnGroupItem[]
+  ) => void;
+  onNotify?: (text: string, variant?: 'success' | 'info' | 'error') => void;
   onRefresh: () => void;
   onOpenOnMap: (stop: ActiveRouteStop) => void;
   onOpenMerchantOnMap: (stop: ActiveRouteStop) => void;
@@ -97,6 +102,7 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
   merchantReturnGroups = [],
   requestingMerchantReturnKey = null,
   onRequestMerchantReturn,
+  onNotify,
   onRefresh,
   onOpenOnMap,
   onOpenMerchantOnMap,
@@ -321,7 +327,10 @@ export const DeliveryOrdersScreen: React.FC<DeliveryOrdersScreenProps> = ({
           courierLocation={courierLocation}
           lang={lang}
           requestingGroupKey={requestingMerchantReturnKey}
-          onRequestMerchantReturn={(group) => onRequestMerchantReturn?.(group)}
+          onRequestMerchantReturn={(group, selectedItems) =>
+            onRequestMerchantReturn?.(group, selectedItems)
+          }
+          onNotify={onNotify}
         />
       ) : loading && todayStops.length === 0 ? (
         <div className="space-y-3">

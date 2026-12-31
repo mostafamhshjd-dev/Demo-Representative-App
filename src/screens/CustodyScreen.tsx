@@ -20,6 +20,7 @@ import {
   GeoPoint,
   Language,
   MerchantReturnGroup,
+  MerchantReturnGroupItem,
 } from '../types/courier';
 import { t } from '../i18n/translations';
 import { BarcodeModal } from '../components/BarcodeModal';
@@ -36,7 +37,11 @@ interface CustodyScreenProps {
   courierLocation?: GeoPoint;
   merchantReturnGroups?: MerchantReturnGroup[];
   requestingMerchantReturnKey?: string | null;
-  onRequestMerchantReturn?: (group: MerchantReturnGroup) => void;
+  onRequestMerchantReturn?: (
+    group: MerchantReturnGroup,
+    selectedItems?: MerchantReturnGroupItem[]
+  ) => void;
+  onNotify?: (text: string, variant?: 'success' | 'info' | 'error') => void;
   onRefresh: () => void;
 }
 
@@ -51,6 +56,7 @@ export const CustodyScreen: React.FC<CustodyScreenProps> = ({
   merchantReturnGroups = [],
   requestingMerchantReturnKey = null,
   onRequestMerchantReturn,
+  onNotify,
   onRefresh,
 }) => {
   const rawApiCurr = currencySymbol || custody.currencySymbol;
@@ -259,7 +265,10 @@ export const CustodyScreen: React.FC<CustodyScreenProps> = ({
             courierLocation={courierLocation}
             lang={lang}
             requestingGroupKey={requestingMerchantReturnKey}
-            onRequestMerchantReturn={(group) => onRequestMerchantReturn?.(group)}
+            onRequestMerchantReturn={(group, selectedItems) =>
+              onRequestMerchantReturn?.(group, selectedItems)
+            }
+            onNotify={onNotify}
           />
         </section>
       )}
