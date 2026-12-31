@@ -477,12 +477,16 @@ import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
 import android.media.RingtoneManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
+import android.webkit.WebView;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeActivity;
@@ -493,6 +497,32 @@ public class MainActivity extends BridgeActivity {
     private static final int CAMERA_PERMISSION_REQUEST_CODE = 9001;
     private static final String HIGH_PRIORITY_CHANNEL_ID = "courier_orders_high";
     private PermissionRequest pendingCameraPermissionRequest = null;
+
+    private boolean openInSystemBrowser(String rawUrl) {
+        if (rawUrl == null) return false;
+        String trimmed = rawUrl.trim();
+        if (trimmed.isEmpty()) return false;
+        String lower = trimmed.toLowerCase();
+        if (!lower.startsWith("https://") && !lower.startsWith("http://")) {
+            return false;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(trimmed));
+            intent.addCategory(Intent.CATEGORY_BROWSABLE);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    public class ExternalBrowserBridge {
+        @JavascriptInterface
+        public boolean openUrl(final String url) {
+            return openInSystemBrowser(url);
+        }
+    }
 
     private void ensureHighPriorityOrderChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -524,7 +554,12 @@ public class MainActivity extends BridgeActivity {
         ensureHighPriorityOrderChannel();
 
         if (this.bridge != null && this.bridge.getWebView() != null) {
-            this.bridge.getWebView().setWebChromeClient(new BridgeWebChromeClient(this.bridge) {
+            WebView webView = this.bridge.getWebView();
+            webView.addJavascriptInterface(new ExternalBrowserBridge(), "WebStackExternalBrowser");
+            webView.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
+                openInSystemBrowser(url);
+            });
+            webView.setWebChromeClient(new BridgeWebChromeClient(this.bridge) {
                 @Override
                 public void onPermissionRequest(final PermissionRequest request) {
                     if (request == null) return;

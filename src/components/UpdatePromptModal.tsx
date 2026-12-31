@@ -1,5 +1,7 @@
-import React from 'react';
-import { Download, Sparkles, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { Browser } from '@capacitor/browser';
+import { Download, Loader2, Sparkles, X } from 'lucide-react';
 import type { AppUpdateInfo, Language } from '../types/courier';
 
 interface UpdatePromptModalProps {
@@ -8,17 +10,89 @@ interface UpdatePromptModalProps {
   onDismiss: () => void;
 }
 
+function isSafeHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+async function openExternalApkUrl(rawUrl: string): Promise<boolean> {
+  const url = rawUrl.trim();
+  if (!isSafeHttpUrl(url)) return false;
+
+  // 1. Prefer native Android Intent.ACTION_VIEW bridge so APK downloads start in the real system browser
+  try {
+    const bridge = (
+      window as unknown as {
+        WebStackExternalBrowser?: { openUrl?: (target: string) => boolean };
+      }
+    ).WebStackExternalBrowser;
+    if (bridge && typeof bridge.openUrl === 'function') {
+      if (bridge.openUrl(url)) return true;
+    }
+  } catch {
+    // Continue to Capacitor Browser fallback
+  }
+
+  // 2. Fallback to @capacitor/browser on native platforms
+  try {
+    if (Capacitor.isNativePlatform()) {
+      await Browser.open({ url, windowName: '_system' });
+      return true;
+    }
+  } catch {
+    // Continue to anchor default fallback
+  }
+
+  return false;
+}
+
 export const UpdatePromptModal: React.FC<UpdatePromptModalProps> = ({
   update,
   lang,
   onDismiss,
 }) => {
-  if (!update || !update.apkUrl) return null;
+  const [opening, setOpening] = useState(false);
+
+  if (!update || !update.apkUrl || !isSafeHttpUrl(update.apkUrl)) return null;
 
   const isForced = Boolean(update.forceUpdate);
   const versionLabel = update.versionName.startsWith('v')
     ? update.versionName
     : `v${update.versionName}`;
+
+  const handleOpenUpdate = async (e: React.MouseEvent<HTMLAnchorElement>) => {
+    const isNative = (() => {
+      try {
+        return Capacitor.isNativePlatform();
+      } catch {
+        return false;
+      }
+    })();
+    if (!isNative) return;
+
+    e.preventDefault();
+    if (opening) return;
+    setOpening(true);
+    try {
+      const opened = await openExternalApkUrl(update.apkUrl!);
+      if (!opened) {
+        // Last-resort direct anchor launch outside current SPA state
+        const a = document.createElement('a');
+        a.href = update.apkUrl!;
+        a.target = '_system';
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+    } finally {
+      setOpening(false);
+    }
+  };
 
   return (
     <div
@@ -77,11 +151,18 @@ export const UpdatePromptModal: React.FC<UpdatePromptModalProps> = ({
         <div className="flex flex-col gap-2 pt-1">
           <a
             href={update.apkUrl}
-            target="_system"
+            target="_blank"
             rel="noopener noreferrer"
+            onClick={(e) => {
+              void handleOpenUpdate(e);
+            }}
             className="w-full min-h-[48px] px-4 rounded-2xl bg-primary hover:bg-primary-fixed text-on-primary font-display text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-lg shadow-primary/25 active:scale-[0.99] transition"
           >
-            <Download className="w-4 h-4 shrink-0" />
+            {opening ? (
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            ) : (
+              <Download className="w-4 h-4 shrink-0" />
+            )}
             <span>{lang === 'ar' ? 'تحديث الآن' : 'Update Now'}</span>
           </a>
 

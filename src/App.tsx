@@ -1,5 +1,6 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
+import { App as CapacitorApp } from '@capacitor/app';
 import {
   APP_VERSION_CODE,
   BOOT_TENANT_STATE,
@@ -376,6 +377,7 @@ export default function App() {
   const [courierLocation, setCourierLocation] = useState<GeoPoint>(
     () => getCachedLastGps() || DEFAULT_CAIRO_COORDS
   );
+  const [installedVersionCode, setInstalledVersionCode] = useState<number | null>(null);
   const [dismissedUpdateCode, setDismissedUpdateCode] = useState<number>(0);
   const lastVersionCheckAtRef = useRef<number>(0);
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -585,7 +587,7 @@ export default function App() {
     };
   }, []);
 
-  // Re-check branding/app_versions when returning from background (Android Native only)
+  // Read actual installed Android APK versionCode via Capacitor App.getInfo().build
   useEffect(() => {
     const isAndroidNative = (() => {
       try {
@@ -594,18 +596,74 @@ export default function App() {
         return false;
       }
     })();
-    if (!isAndroidNative || !tenantSlug) return;
+    if (!isAndroidNative) return;
 
-    const handleVisibility = () => {
-      if (document.visibilityState !== 'visible') return;
+    let cancelled = false;
+    void CapacitorApp.getInfo()
+      .then((info) => {
+        if (cancelled) return;
+        const nativeBuild = Number(info?.build);
+        if (Number.isInteger(nativeBuild) && nativeBuild > 0) {
+          setInstalledVersionCode(nativeBuild);
+        } else {
+          setInstalledVersionCode(APP_VERSION_CODE > 0 ? APP_VERSION_CODE : 0);
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setInstalledVersionCode(APP_VERSION_CODE > 0 ? APP_VERSION_CODE : 0);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Re-check branding/app_versions & re-show modal when returning from background (Android Native only)
+  useEffect(() => {
+    const isAndroidNative = (() => {
+      try {
+        return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+      } catch {
+        return false;
+      }
+    })();
+    if (!isAndroidNative) return;
+
+    const handleResume = () => {
+      // Never persist dismissal across foreground resumes — always show if server is newer
+      setDismissedUpdateCode(0);
+      if (!tenantSlug) return;
       const now = Date.now();
-      if (now - lastVersionCheckAtRef.current < 30000) return;
+      if (now - lastVersionCheckAtRef.current < 5000) return;
       lastVersionCheckAtRef.current = now;
       void lookupTenantBranding(tenantSlug);
     };
 
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        handleResume();
+      }
+    };
+
     document.addEventListener('visibilitychange', handleVisibility);
-    return () => document.removeEventListener('visibilitychange', handleVisibility);
+    let appStateHandle: { remove: () => Promise<void> } | null = null;
+    void CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+      if (isActive) {
+        handleResume();
+      }
+    })
+      .then((handle) => {
+        appStateHandle = handle;
+      })
+      .catch(() => {});
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (appStateHandle) {
+        void appStateHandle.remove().catch(() => {});
+      }
+    };
   }, [tenantSlug, lookupTenantBranding]);
 
   // Compute Play Store-style in-app update prompt (Android Native only)
@@ -618,12 +676,15 @@ export default function App() {
       }
     })();
     if (!isAndroidNative) return null;
+    if (installedVersionCode === null) return null;
     const update = tenantBranding?.courierUpdate;
     if (!update || !update.apkUrl) return null;
-    if (update.versionCode <= APP_VERSION_CODE) return null;
-    if (!update.forceUpdate && dismissedUpdateCode === update.versionCode) return null;
+    const serverVersionCode = Number(update.versionCode);
+    if (!Number.isFinite(serverVersionCode) || serverVersionCode <= 0) return null;
+    if (serverVersionCode <= installedVersionCode) return null;
+    if (!update.forceUpdate && dismissedUpdateCode === serverVersionCode) return null;
     return update;
-  }, [tenantBranding?.courierUpdate, dismissedUpdateCode]);
+  }, [tenantBranding?.courierUpdate, installedVersionCode, dismissedUpdateCode]);
 
   // Dynamically sync document.title, favicon, apple-touch-icon & manifest URL for White-Label PWA
   useEffect(() => {

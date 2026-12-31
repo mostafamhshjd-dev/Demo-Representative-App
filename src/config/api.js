@@ -459,15 +459,12 @@ export function normalizeTenantBranding(raw, fallbackSlug = '') {
 
   let courierUpdate;
   if (rawCourierVersion) {
-    const parsedCode = Number.parseInt(
-      String(
-        rawCourierVersion.version_code ??
-          rawCourierVersion.versionCode ??
-          rawCourierVersion.build_number ??
-          0
-      ),
-      10
-    );
+    const rawCode =
+      rawCourierVersion.version_code ??
+      rawCourierVersion.versionCode ??
+      rawCourierVersion.build_number ??
+      0;
+    const parsedCode = Number(rawCode);
     const parsedName = String(
       rawCourierVersion.version_name ??
         rawCourierVersion.versionName ??
